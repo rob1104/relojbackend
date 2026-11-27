@@ -120,6 +120,7 @@ class EmployeeController extends Controller
     public function update(Request $request, Employee $employee): JsonResponse
     {
         $validated = $request->validate($this->rules($employee->id));
+        unset($validated['biotime_id']);
         $this->normalizeEmployeeNames($validated, $employee);
         $validated['needs_push'] = true;
 
