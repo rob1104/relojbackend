@@ -239,7 +239,9 @@ class AttendanceController extends Controller
                 'end_date' => $ds->end_date?->format('Y-m-d'),
             ]);
 
+        $isAdmin = ($request->user()?->role ?? '') === 'Administrador';
         $companies = Company::where('active', true)
+            ->when(! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
             ->orderBy('business_name')
             ->get()
             ->map(fn (Company $c) => [
@@ -499,6 +501,13 @@ class AttendanceController extends Controller
 
         $emp = Employee::where('biotime_id', $validated['biotime_id'])->firstOrFail();
 
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $emp->company_id !== $activeCompanyId) {
+            return response()->json([
+                'message' => 'No tienes permiso para modificar registros de empleados de otra razón social.',
+            ], 403);
+        }
+
         if ($lock = $this->findWeekLockForDate($validated['date'], $emp->company_id)) {
             return response()->json([
                 'message' => "La semana del {$lock->week_start?->format('d/m/Y')} al {$lock->week_end?->format('d/m/Y')} está cerrada para nómina. Solo el Administrador puede reabrirla.",
@@ -570,6 +579,13 @@ class AttendanceController extends Controller
         ]);
 
         $emp = Employee::where('biotime_id', $validated['biotime_id'])->firstOrFail();
+
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $emp->company_id !== $activeCompanyId) {
+            return response()->json([
+                'message' => 'No tienes permiso para modificar registros de empleados de otra razón social.',
+            ], 403);
+        }
 
         if ($lock = $this->findWeekLockForDate($validated['date'], $emp->company_id)) {
             return response()->json([

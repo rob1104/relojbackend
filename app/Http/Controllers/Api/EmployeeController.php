@@ -15,9 +15,12 @@ class EmployeeController extends Controller
         private readonly BioTimeApiService $bioTime
     ) {}
 
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $activeCompanyId = ActiveCompany::resolveId($request);
+
         $employees = Employee::with('company:id,business_name,rfc,imss_employer_registration,workplace_address,device_identifier')
+            ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
             ->withCount(['events', 'corrections', 'correctionLogs'])
             ->orderByRaw('CAST(biotime_id AS UNSIGNED), biotime_id')
             ->get();
@@ -151,8 +154,13 @@ class EmployeeController extends Controller
         ]);
     }
 
-    public function destroy(Employee $employee): JsonResponse
+    public function destroy(Request $request, Employee $employee): JsonResponse
     {
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $employee->company_id !== $activeCompanyId) {
+            return response()->json(['message' => 'No tienes permiso para eliminar empleados de otra razón social.'], 403);
+        }
+
         $name = $employee->name;
         $this->bioTime->deleteRemoteRecord('employees', $employee->biotime_pk, $employee->biotime_id);
         $employee->delete();

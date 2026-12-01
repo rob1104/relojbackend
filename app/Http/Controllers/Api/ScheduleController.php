@@ -461,6 +461,18 @@ class ScheduleController extends Controller
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null) {
+            $outside = Employee::whereIn('id', $validated['employee_ids'])
+                ->where(fn ($q) => $q->whereNull('company_id')->orWhere('company_id', '!=', $activeCompanyId))
+                ->exists();
+            if ($outside) {
+                return response()->json([
+                    'message' => 'No puedes asignar horarios a empleados de otra razón social.',
+                ], 403);
+            }
+        }
+
         $shift = Shift::findOrFail($validated['shift_id']);
         $ttByName = Timetable::all()->keyBy(fn (Timetable $t) => strtolower(trim($t->name)));
         $breakRulesById = BreakRule::all()->keyBy('id');
@@ -554,6 +566,8 @@ class ScheduleController extends Controller
         ]);
 
         $dept = Department::findOrFail($validated['department_id']);
+        $activeCompanyId = ActiveCompany::resolveId($request);
+
         $shift = Shift::findOrFail($validated['shift_id']);
         $ttByName = Timetable::all()->keyBy(fn (Timetable $t) => strtolower(trim($t->name)));
         $breakRulesById = BreakRule::all()->keyBy('id');
@@ -561,6 +575,7 @@ class ScheduleController extends Controller
         $breakConfig = $this->resolveBreakConfig($validated, $shiftMeta, $breakRulesById);
 
         $employees = Employee::where('active', true)
+            ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
             ->where(function ($q) use ($dept) {
                 $q->where('department', $dept->name)
                     ->orWhere('department', $dept->code);
@@ -645,8 +660,13 @@ class ScheduleController extends Controller
         ], 201);
     }
 
-    public function destroyEmployeeSchedule(EmployeeSchedule $employeeSchedule): JsonResponse
+    public function destroyEmployeeSchedule(Request $request, EmployeeSchedule $employeeSchedule): JsonResponse
     {
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $employeeSchedule->employee?->company_id !== $activeCompanyId) {
+            return response()->json(['message' => 'No tienes permiso para eliminar horarios de otra razón social.'], 403);
+        }
+
         $remotePk = $employeeSchedule->biotime_pk;
         $empName = $employeeSchedule->employee?->name ?? $employeeSchedule->biotime_emp_code;
 

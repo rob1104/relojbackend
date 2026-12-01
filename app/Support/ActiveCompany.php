@@ -20,7 +20,7 @@ class ActiveCompany
         }
 
         if (($user->role ?? '') !== 'Administrador') {
-            return $user->company_id ? (int) $user->company_id : null;
+            return $user->company_id ? (int) $user->company_id : -1;
         }
 
         $raw = $request->header('X-Company-Id') ?? $request->input('company_id');

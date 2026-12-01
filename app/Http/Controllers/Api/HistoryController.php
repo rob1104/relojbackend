@@ -52,9 +52,15 @@ class HistoryController extends Controller
     public function restoreImportBatch(Request $request, ImportBatch $importBatch): JsonResponse
     {
         $user = $request->user();
+        $activeCompanyId = ActiveCompany::resolveId($request);
         if ((int) $importBatch->user_id !== (int) $user?->id) {
             return response()->json([
                 'message' => 'No tienes permiso para cargar o manipular lotes creados por otros usuarios.',
+            ], 403);
+        }
+        if ($activeCompanyId !== null && $importBatch->company_id !== null && (int) $importBatch->company_id !== $activeCompanyId) {
+            return response()->json([
+                'message' => 'Este lote pertenece a otra razón social.',
             ], 403);
         }
 

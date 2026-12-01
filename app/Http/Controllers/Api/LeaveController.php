@@ -100,6 +100,11 @@ class LeaveController extends Controller
 
         $emp = Employee::findOrFail($validated['employee_id']);
 
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $emp->company_id !== $activeCompanyId) {
+            return response()->json(['message' => 'No puedes registrar incidencias para empleados de otra razón social.'], 403);
+        }
+
         $daysCount = $validated['days_count'] ?? $this->calculateDaysBetween(
             $validated['start_date'],
             $validated['end_date'],
@@ -151,8 +156,13 @@ class LeaveController extends Controller
         ], 201);
     }
 
-    public function destroy(EmployeeLeave $employeeLeave): JsonResponse
+    public function destroy(Request $request, EmployeeLeave $employeeLeave): JsonResponse
     {
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($activeCompanyId !== null && (int) $employeeLeave->employee?->company_id !== $activeCompanyId) {
+            return response()->json(['message' => 'No tienes permiso para eliminar ausencias de otra razón social.'], 403);
+        }
+
         $remotePk = $employeeLeave->biotime_pk;
         $empName = $employeeLeave->employee?->name ?? $employeeLeave->biotime_emp_code;
 

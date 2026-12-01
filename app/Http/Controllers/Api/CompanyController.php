@@ -5,14 +5,19 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Company;
 use App\Models\Employee;
+use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class CompanyController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $isAdmin = ($request->user()?->role ?? '') === 'Administrador';
+        $activeCompanyId = ActiveCompany::resolveId($request);
+
         $companies = Company::withCount('employees')
+            ->when(! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
             ->orderBy('business_name')
             ->get();
 
