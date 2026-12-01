@@ -512,7 +512,7 @@ class BioTimeApiService
 
                 if ($res->successful()) {
                     if ($type === 'employees' && $record->biotime_pk) {
-                        $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num);
+                        $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num, $token);
                     }
                     $record->updateQuietly(['needs_push' => false]);
 
@@ -531,7 +531,7 @@ class BioTimeApiService
                     $remoteId = $this->resolveRemotePkFromApi($type, $record, $token) ?? 0;
                 }
                 if ($type === 'employees' && $remoteId) {
-                    $this->pushWebPayrollNum($remoteId, $record->payroll_num);
+                    $this->pushWebPayrollNum($remoteId, $record->payroll_num, $token);
                 }
                 $record->updateQuietly([
                     'biotime_pk' => $remoteId ?: $record->biotime_pk,
@@ -642,14 +642,21 @@ class BioTimeApiService
     /**
      * Actualiza el campo payroll_num ("ID de Nómina de Empleado") vía formulario web de BioTime Pro.
      */
-    public function pushWebPayrollNum(int $biotimePk, ?string $payrollNum): bool
+    public function pushWebPayrollNum(int $biotimePk, ?string $payrollNum, ?string $token = null): bool
     {
         try {
+            $baseUrl = $this->getBaseUrl();
+            $token = $token ?: $this->authenticate();
+            $apiEmp = Http::timeout(10)
+                ->withHeaders(['Authorization' => "Token {$token}"])
+                ->acceptJson()
+                ->get("{$baseUrl}/personnel/api/employees/{$biotimePk}/")
+                ->json();
+
             $client = $this->createAuthenticatedWebClient();
             if (! $client) {
                 return false;
             }
-            $baseUrl = $this->getBaseUrl();
             $url = "{$baseUrl}/personnel/employee/{$biotimePk}/change/";
             $res = $client->get($url);
             if ($res->getStatusCode() !== 200) {
@@ -698,14 +705,39 @@ class BioTimeApiService
                 }
             }
 
+            if (is_array($apiEmp)) {
+                if (! empty($apiEmp['department']['id'])) {
+                    $formParams['department'] = $apiEmp['department']['id'];
+                }
+                $formParams['company'] = $apiEmp['company']['id'] ?? 1;
+                if (! empty($apiEmp['position']['id'])) {
+                    $formParams['position'] = $apiEmp['position']['id'];
+                }
+            }
+
             $formParams['payroll_num'] = trim((string) ($payrollNum ?? ''));
 
+            $pairs = [];
+            foreach ($formParams as $k => $v) {
+                $pairs[] = urlencode((string) $k) . '=' . urlencode((string) $v);
+            }
+            $areaIds = array_values(array_filter(array_map(fn ($a) => $a['id'] ?? null, $apiEmp['area'] ?? [])));
+            foreach ($areaIds as $aid) {
+                $pairs[] = 'area=' . urlencode((string) $aid);
+            }
+
             $post = $client->post($url, [
-                'form_params' => $formParams,
-                'headers' => ['Referer' => $url],
+                'body' => implode('&', $pairs),
+                'headers' => [
+                    'Content-Type' => 'application/x-www-form-urlencoded',
+                    'Referer' => $url,
+                    'X-Requested-With' => 'XMLHttpRequest',
+                ],
             ]);
 
-            return $post->getStatusCode() >= 200 && $post->getStatusCode() < 400;
+            $json = json_decode((string) $post->getBody(), true);
+
+            return $post->getStatusCode() === 200 && is_array($json) && (int) ($json['code'] ?? -1) === 0;
         } catch (\Throwable) {
             return false;
         }
