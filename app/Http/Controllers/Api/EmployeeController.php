@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Services\BioTimeApiService;
+use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -102,6 +103,9 @@ class EmployeeController extends Controller
     {
         $validated = $request->validate($this->rules());
         $this->normalizeEmployeeNames($validated);
+        if ($request->user()?->role !== 'Administrador') {
+            $validated['company_id'] = ActiveCompany::resolveId($request);
+        }
         $validated['needs_push'] = true;
 
         $employee = Employee::create($validated);
@@ -120,8 +124,16 @@ class EmployeeController extends Controller
 
     public function update(Request $request, Employee $employee): JsonResponse
     {
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        if ($request->user()?->role !== 'Administrador' && $activeCompanyId !== null && (int) $employee->company_id !== $activeCompanyId) {
+            return response()->json(['message' => 'No tienes permiso para editar empleados de otra razón social.'], 403);
+        }
+
         $validated = $request->validate($this->rules($employee->id));
         unset($validated['biotime_id']);
+        if ($request->user()?->role !== 'Administrador') {
+            $validated['company_id'] = $activeCompanyId;
+        }
         $this->normalizeEmployeeNames($validated, $employee);
         $validated['needs_push'] = true;
 
