@@ -32,6 +32,7 @@ class EmployeeController extends Controller
 
         return [
             'biotime_id' => [$ignoreId ? 'sometimes' : 'required', 'string', 'max:64', $uniqueRule],
+            'payroll_num' => ['nullable', 'string', 'max:64'],
             'first_name' => ['nullable', 'string', 'max:255'],
             'last_name' => ['nullable', 'string', 'max:255'],
             'name' => ['nullable', 'string', 'max:255'],

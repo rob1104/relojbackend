@@ -15,6 +15,7 @@ class Employee extends Model
     protected string $activityModelLabel = 'empleado';
     protected $fillable = [
         'biotime_id',
+        'payroll_num',
         'biotime_pk',
         'needs_push',
         'name',

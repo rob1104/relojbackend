@@ -445,6 +445,7 @@ class BioTimeSyncController extends Controller
 
             // 8. Empleados
             $ins = $upd = $dup = 0;
+            $payrollMap = $this->bioTime->fetchWebPayrollNumbers();
             foreach ($rawEmployees as $emp) {
                 $empCode = trim((string) ($emp['emp_code'] ?? ''));
                 if ($empCode === '') {
@@ -477,6 +478,7 @@ class BioTimeSyncController extends Controller
 
                 $payload = [
                     'biotime_pk' => (int) ($emp['id'] ?? 0) ?: null,
+                    'payroll_num' => $payrollMap[$empCode] ?? null,
                     'needs_push' => false,
                     'name' => $fullName,
                     'first_name' => $firstName ?: $fullName,

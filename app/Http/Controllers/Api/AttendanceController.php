@@ -36,6 +36,7 @@ class AttendanceController extends Controller
             ->map(fn (Employee $emp) => [
                 'id' => $emp->id,
                 'biotime_id' => $emp->biotime_id,
+                'payroll_num' => $emp->payroll_num ?? '',
                 'biotime_pk' => $emp->biotime_pk,
                 'needs_push' => $emp->needs_push,
                 'name' => $emp->name,

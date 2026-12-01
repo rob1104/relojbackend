@@ -511,6 +511,9 @@ class BioTimeApiService
                 }
 
                 if ($res->successful()) {
+                    if ($type === 'employees' && $record->biotime_pk) {
+                        $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num);
+                    }
                     $record->updateQuietly(['needs_push' => false]);
 
                     return ['synced' => true, 'action' => 'updated', 'biotime_pk' => $record->biotime_pk];
@@ -526,6 +529,9 @@ class BioTimeApiService
                 $remoteId = (int) ($res->json('id') ?? 0);
                 if (! $remoteId) {
                     $remoteId = $this->resolveRemotePkFromApi($type, $record, $token) ?? 0;
+                }
+                if ($type === 'employees' && $remoteId) {
+                    $this->pushWebPayrollNum($remoteId, $record->payroll_num);
                 }
                 $record->updateQuietly([
                     'biotime_pk' => $remoteId ?: $record->biotime_pk,
@@ -548,6 +554,160 @@ class BioTimeApiService
                 'synced' => false,
                 'error' => $e->getMessage(),
             ];
+        }
+    }
+
+    private function createAuthenticatedWebClient(): ?\GuzzleHttp\Client
+    {
+        try {
+            $baseUrl = $this->getBaseUrl();
+            $primaryUser = (string) config('services.biotime.username', 'Ingenieria');
+            $password = (string) config('services.biotime.password', 'Ingenieria89');
+
+            foreach (array_unique([$primaryUser, 'Ingenieria', 'Ingeniera']) as $user) {
+                $jar = new \GuzzleHttp\Cookie\CookieJar();
+                $client = new \GuzzleHttp\Client([
+                    'cookies' => $jar,
+                    'timeout' => 12,
+                    'allow_redirects' => true,
+                    'http_errors' => false,
+                ]);
+                $loginPage = $client->get("{$baseUrl}/login/");
+                if ($loginPage->getStatusCode() !== 200) {
+                    continue;
+                }
+                preg_match('/name=["\']csrfmiddlewaretoken["\']\s+value=["\']([^"\']+)/', (string) $loginPage->getBody(), $m);
+                $post = $client->post("{$baseUrl}/login/", [
+                    'form_params' => [
+                        'username' => $user,
+                        'password' => $password,
+                        'csrfmiddlewaretoken' => $m[1] ?? '',
+                    ],
+                    'headers' => ['Referer' => "{$baseUrl}/login/"],
+                ]);
+                $test = $client->get("{$baseUrl}/personnel/employee/table/?page=1&limit=1");
+                if ($test->getStatusCode() === 200) {
+                    $json = json_decode((string) $test->getBody(), true);
+                    if (is_array($json) && array_key_exists('data', $json)) {
+                        return $client;
+                    }
+                }
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Obtiene el mapa [emp_code => payroll_num] desde la tabla web de BioTime Pro.
+     */
+    public function fetchWebPayrollNumbers(): array
+    {
+        $map = [];
+        try {
+            $client = $this->createAuthenticatedWebClient();
+            if (! $client) {
+                return [];
+            }
+            $baseUrl = $this->getBaseUrl();
+            $page = 1;
+            $limit = 1000;
+
+            do {
+                $res = $client->get("{$baseUrl}/personnel/employee/table/?page={$page}&limit={$limit}");
+                if ($res->getStatusCode() !== 200) {
+                    break;
+                }
+                $json = json_decode((string) $res->getBody(), true);
+                $rows = $json['data'] ?? [];
+                foreach ($rows as $row) {
+                    $code = trim((string) ($row['emp_code'] ?? ''));
+                    $payroll = trim((string) ($row['payroll_num'] ?? ''));
+                    if ($code !== '' && $payroll !== '' && $payroll !== '-') {
+                        $map[$code] = $payroll;
+                    }
+                }
+                $total = (int) ($json['count'] ?? count($rows));
+                $page++;
+            } while (count($rows) > 0 && ($page - 1) * $limit < $total && $page <= 20);
+        } catch (\Throwable) {
+            return $map;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Actualiza el campo payroll_num ("ID de Nómina de Empleado") vía formulario web de BioTime Pro.
+     */
+    public function pushWebPayrollNum(int $biotimePk, ?string $payrollNum): bool
+    {
+        try {
+            $client = $this->createAuthenticatedWebClient();
+            if (! $client) {
+                return false;
+            }
+            $baseUrl = $this->getBaseUrl();
+            $url = "{$baseUrl}/personnel/employee/{$biotimePk}/change/";
+            $res = $client->get($url);
+            if ($res->getStatusCode() !== 200) {
+                return false;
+            }
+            $html = (string) $res->getBody();
+
+            libxml_use_internal_errors(true);
+            $dom = new \DOMDocument();
+            $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
+            libxml_clear_errors();
+
+            $formParams = [];
+            foreach ($dom->getElementsByTagName('input') as $input) {
+                $name = $input->getAttribute('name');
+                if (! $name) {
+                    continue;
+                }
+                $type = strtolower($input->getAttribute('type') ?: 'text');
+                if (in_array($type, ['submit', 'button', 'reset', 'file'], true)) {
+                    continue;
+                }
+                if (in_array($type, ['checkbox', 'radio'], true) && ! $input->hasAttribute('checked')) {
+                    continue;
+                }
+                $formParams[$name] = $input->getAttribute('value');
+            }
+            foreach ($dom->getElementsByTagName('select') as $select) {
+                $name = $select->getAttribute('name');
+                if (! $name) {
+                    continue;
+                }
+                $selectedVal = '';
+                foreach ($select->getElementsByTagName('option') as $opt) {
+                    if ($opt->hasAttribute('selected')) {
+                        $selectedVal = $opt->getAttribute('value');
+                        break;
+                    }
+                }
+                $formParams[$name] = $selectedVal;
+            }
+            foreach ($dom->getElementsByTagName('textarea') as $ta) {
+                $name = $ta->getAttribute('name');
+                if ($name) {
+                    $formParams[$name] = $ta->textContent;
+                }
+            }
+
+            $formParams['payroll_num'] = trim((string) ($payrollNum ?? ''));
+
+            $post = $client->post($url, [
+                'form_params' => $formParams,
+                'headers' => ['Referer' => $url],
+            ]);
+
+            return $post->getStatusCode() >= 200 && $post->getStatusCode() < 400;
+        } catch (\Throwable) {
+            return false;
         }
     }
 
