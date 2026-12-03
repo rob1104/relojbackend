@@ -21,6 +21,7 @@ class Company extends Model
         'legal_representative',
         'notes',
         'active',
+        'is_demo',
         'week_start_day',
     ];
 
@@ -28,6 +29,7 @@ class Company extends Model
     {
         return [
             'active' => 'boolean',
+            'is_demo' => 'boolean',
             'week_start_day' => 'integer',
         ];
     }

@@ -141,11 +141,14 @@ class LeaveController extends Controller
             'created_by' => $request->user()?->id,
         ]);
 
-        $syncRes = $this->bioTime->pushEmployeeLeave($leave);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $syncRes = $isDemo ? ['synced' => true] : $this->bioTime->pushEmployeeLeave($leave);
         $leave->load(['employee:id,biotime_id,name,department,position,hire_date', 'creator:id,name']);
 
         $msg = "Registro guardado para {$emp->name} ({$daysCount} día(s)).";
-        if (! empty($syncRes['synced'])) {
+        if ($isDemo) {
+            $msg .= ' (Modo Demo).';
+        } elseif (! empty($syncRes['synced'])) {
             $msg .= ' Sincronizado en BioTime Pro.';
         }
 
@@ -167,7 +170,7 @@ class LeaveController extends Controller
         $empName = $employeeLeave->employee?->name ?? $employeeLeave->biotime_emp_code;
 
         $syncedDelete = false;
-        if ($remotePk) {
+        if ($remotePk && ! ActiveCompany::isDemoUser($request)) {
             $syncedDelete = $this->bioTime->deleteRemoteLeave((int) $remotePk);
         }
 

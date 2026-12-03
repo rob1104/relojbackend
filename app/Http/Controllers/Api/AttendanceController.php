@@ -27,9 +27,12 @@ class AttendanceController extends Controller
     public function state(Request $request): JsonResponse
     {
         $activeCompanyId = ActiveCompany::resolveId($request);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $demoCompanyIds = $isDemo ? [] : ActiveCompany::demoCompanyIds();
 
         $employees = Employee::with('company:id,business_name,rfc,imss_employer_registration,workplace_address,device_identifier,week_start_day')
             ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
+            ->when(! $isDemo && ! empty($demoCompanyIds), fn ($q) => $q->where(fn ($sq) => $sq->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds)))
             ->withCount(['events', 'corrections'])
             ->orderByRaw('CAST(biotime_id AS UNSIGNED), biotime_id')
             ->get()
@@ -241,7 +244,8 @@ class AttendanceController extends Controller
 
         $isAdmin = ($request->user()?->role ?? '') === 'Administrador';
         $companies = Company::where('active', true)
-            ->when(! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
+            ->when($isDemo || ! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
+            ->when(! $isDemo, fn ($q) => $q->where('is_demo', false))
             ->orderBy('business_name')
             ->get()
             ->map(fn (Company $c) => [

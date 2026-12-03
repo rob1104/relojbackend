@@ -4,15 +4,19 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 class UserController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $isDemo = ActiveCompany::isDemoUser($request);
         $users = User::with('company:id,business_name,rfc,week_start_day')
+            ->when($isDemo, fn ($q) => $q->where('id', $request->user()?->id))
+            ->when(! $isDemo, fn ($q) => $q->where('is_demo', false))
             ->withCount(['correctionLogs', 'importBatches'])
             ->orderByDesc('active')
             ->orderBy('name')

@@ -16,12 +16,15 @@ class HistoryController extends Controller
     public function imports(Request $request): JsonResponse
     {
         $activeCompanyId = ActiveCompany::resolveId($request);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $demoCompanyIds = $isDemo ? [] : ActiveCompany::demoCompanyIds();
         $user = $request->user();
         $isAdmin = $user?->role === 'Administrador';
 
         $batches = ImportBatch::with(['user:id,name,email', 'company:id,business_name'])
-            ->when(!$isAdmin, fn ($q) => $q->where('user_id', $user?->id))
+            ->when($isDemo || ! $isAdmin, fn ($q) => $q->where('user_id', $user?->id))
             ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
+            ->when(! $isDemo && ! empty($demoCompanyIds), fn ($q) => $q->where(fn ($sq) => $sq->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds)))
             ->withCount('events')
             ->orderByDesc('created_at')
             ->get()

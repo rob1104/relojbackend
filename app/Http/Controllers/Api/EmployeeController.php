@@ -18,9 +18,12 @@ class EmployeeController extends Controller
     public function index(Request $request): JsonResponse
     {
         $activeCompanyId = ActiveCompany::resolveId($request);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $demoCompanyIds = $isDemo ? [] : ActiveCompany::demoCompanyIds();
 
         $employees = Employee::with('company:id,business_name,rfc,imss_employer_registration,workplace_address,device_identifier')
             ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
+            ->when(! $isDemo && ! empty($demoCompanyIds), fn ($q) => $q->where(fn ($sq) => $sq->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds)))
             ->withCount(['events', 'corrections', 'correctionLogs'])
             ->orderByRaw('CAST(biotime_id AS UNSIGNED), biotime_id')
             ->get();
@@ -106,12 +109,21 @@ class EmployeeController extends Controller
     {
         $validated = $request->validate($this->rules());
         $this->normalizeEmployeeNames($validated);
-        if ($request->user()?->role !== 'Administrador') {
+        $isDemo = ActiveCompany::isDemoUser($request);
+        if ($isDemo || $request->user()?->role !== 'Administrador') {
             $validated['company_id'] = ActiveCompany::resolveId($request);
         }
-        $validated['needs_push'] = true;
+        $validated['needs_push'] = ! $isDemo;
 
         $employee = Employee::create($validated);
+
+        if ($isDemo) {
+            return response()->json([
+                'message' => 'Empleado creado en Modo Demo (simulación local, sin afectar BioTime Pro).',
+                'synced_to_biotime' => true,
+                'employee' => $employee->fresh(),
+            ], 201);
+        }
 
         $pushRes = $this->bioTime->pushSingleRecord('employees', $employee);
         $msg = ! empty($pushRes['synced'])
@@ -128,19 +140,28 @@ class EmployeeController extends Controller
     public function update(Request $request, Employee $employee): JsonResponse
     {
         $activeCompanyId = ActiveCompany::resolveId($request);
-        if ($request->user()?->role !== 'Administrador' && $activeCompanyId !== null && (int) $employee->company_id !== $activeCompanyId) {
+        $isDemo = ActiveCompany::isDemoUser($request);
+        if (($isDemo || $request->user()?->role !== 'Administrador') && $activeCompanyId !== null && (int) $employee->company_id !== $activeCompanyId) {
             return response()->json(['message' => 'No tienes permiso para editar empleados de otra razón social.'], 403);
         }
 
         $validated = $request->validate($this->rules($employee->id));
         unset($validated['biotime_id']);
-        if ($request->user()?->role !== 'Administrador') {
+        if ($isDemo || $request->user()?->role !== 'Administrador') {
             $validated['company_id'] = $activeCompanyId;
         }
         $this->normalizeEmployeeNames($validated, $employee);
-        $validated['needs_push'] = true;
+        $validated['needs_push'] = ! $isDemo;
 
         $employee->update($validated);
+
+        if ($isDemo) {
+            return response()->json([
+                'message' => 'Empleado actualizado en Modo Demo (simulación local).',
+                'synced_to_biotime' => true,
+                'employee' => $employee->fresh(),
+            ]);
+        }
 
         $pushRes = $this->bioTime->pushSingleRecord('employees', $employee);
         $msg = ! empty($pushRes['synced'])
@@ -162,7 +183,9 @@ class EmployeeController extends Controller
         }
 
         $name = $employee->name;
-        $this->bioTime->deleteRemoteRecord('employees', $employee->biotime_pk, $employee->biotime_id);
+        if (! ActiveCompany::isDemoUser($request)) {
+            $this->bioTime->deleteRemoteRecord('employees', $employee->biotime_pk, $employee->biotime_id);
+        }
         $employee->delete();
 
         return response()->json([

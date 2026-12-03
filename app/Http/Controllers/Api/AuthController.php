@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\DemoModeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -19,6 +20,10 @@ class AuthController extends Controller
         ]);
 
         $loginInput = trim($credentials['email']);
+
+        if (in_array(strtolower($loginInput), [DemoModeService::DEMO_USERNAME, DemoModeService::DEMO_EMAIL], true)) {
+            app(DemoModeService::class)->ensureDemoAccount();
+        }
 
         $user = User::where('email', $loginInput)
             ->orWhere('username', $loginInput)
@@ -85,6 +90,7 @@ class AuthController extends Controller
                 'username' => $user->username ?? '',
                 'email' => $user->email,
                 'role' => $user->role ?? 'Administrador',
+                'is_demo' => (bool) ($user->is_demo ?? false),
                 'position' => $user->position ?? '',
                 'department' => $user->department ?? '',
                 'company_id' => $user->company_id ? (int) $user->company_id : null,
@@ -112,6 +118,7 @@ class AuthController extends Controller
                 'username' => $user->username ?? '',
                 'email' => $user->email,
                 'role' => $user->role ?? 'Administrador',
+                'is_demo' => (bool) ($user->is_demo ?? false),
                 'position' => $user->position ?? '',
                 'department' => $user->department ?? '',
                 'company_id' => $user->company_id ? (int) $user->company_id : null,

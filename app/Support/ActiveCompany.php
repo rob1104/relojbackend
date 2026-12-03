@@ -12,11 +12,25 @@ class ActiveCompany
      * - Usuario no-Administrador: SIEMPRE queda fijo en $user->company_id.
      * - Administrador: puede elegir una razón social activa vía header X-Company-Id o query ?company_id=.
      */
+    public static function isDemoUser(Request $request): bool
+    {
+        return (bool) ($request->user()?->is_demo ?? false);
+    }
+
+    public static function demoCompanyIds(): array
+    {
+        return Company::where('is_demo', true)->pluck('id')->all();
+    }
+
     public static function resolveId(Request $request): ?int
     {
         $user = $request->user();
         if (! $user) {
             return null;
+        }
+
+        if ((bool) ($user->is_demo ?? false)) {
+            return $user->company_id ? (int) $user->company_id : -1;
         }
 
         if (($user->role ?? '') !== 'Administrador') {
@@ -29,7 +43,7 @@ class ActiveCompany
         }
         if ($raw !== null && $raw !== '') {
             $id = (int) $raw;
-            if ($id > 0 && Company::where('id', $id)->exists()) {
+            if ($id > 0 && Company::where('id', $id)->where('is_demo', false)->exists()) {
                 return $id;
             }
         }

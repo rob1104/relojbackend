@@ -15,6 +15,7 @@ use App\Models\Position;
 use App\Models\Shift;
 use App\Models\Timetable;
 use App\Services\BioTimeApiService;
+use App\Services\DemoModeService;
 use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -70,6 +71,30 @@ class BioTimeSyncController extends Controller
      */
     public function syncCatalogs(Request $request): JsonResponse
     {
+        if (ActiveCompany::isDemoUser($request)) {
+            $demoSvc = app(DemoModeService::class);
+            $companyId = ActiveCompany::resolveId($request);
+            $count = Employee::where('company_id', $companyId)->count();
+            if ($count === 0) {
+                $summary = $demoSvc->resetDemoData($request->user());
+                $count = $summary['employees_count'];
+            }
+
+            return response()->json([
+                'message' => "Catálogos y {$count} empleados demo sincronizados (simulación BioTime Pro en Modo Demo).",
+                'demo_mode' => true,
+                'results' => [
+                    ['catalog_type' => 'employees', 'catalog_label' => 'Empleados Demo', 'pushed' => 0, 'inserted' => 0, 'updated' => $count, 'duplicates' => 0],
+                ],
+                'totals' => [
+                    'pushed' => 0,
+                    'inserted' => 0,
+                    'updated' => $count,
+                    'duplicates' => 0,
+                ],
+            ]);
+        }
+
         $token = $this->bioTime->authenticate();
         $baseUrl = $this->bioTime->getBaseUrl();
 
@@ -548,6 +573,20 @@ class BioTimeSyncController extends Controller
 
         $activeCompanyId = ActiveCompany::resolveId($request);
         $selectedDepts = array_values(array_filter(array_map('trim', $validated['departments'] ?? [])));
+
+        if (ActiveCompany::isDemoUser($request)) {
+            $result = app(DemoModeService::class)->simulateSyncTransactions(
+                $request->user(),
+                $validated['date_from'],
+                $validated['date_to'],
+                $selectedDepts,
+                trim((string) ($validated['emp_code'] ?? '')),
+                trim((string) ($validated['notes'] ?? ''))
+            );
+
+            return response()->json($result);
+        }
+
         $selectedDeptsLower = array_map('mb_strtolower', $selectedDepts);
         $selectedCompanyIds = $activeCompanyId !== null
             ? [$activeCompanyId]

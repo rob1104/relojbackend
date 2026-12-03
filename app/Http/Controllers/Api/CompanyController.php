@@ -14,10 +14,12 @@ class CompanyController extends Controller
     public function index(Request $request): JsonResponse
     {
         $isAdmin = ($request->user()?->role ?? '') === 'Administrador';
+        $isDemo = ActiveCompany::isDemoUser($request);
         $activeCompanyId = ActiveCompany::resolveId($request);
 
         $companies = Company::withCount('employees')
-            ->when(! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
+            ->when($isDemo || ! $isAdmin, fn ($q) => $q->where('id', $activeCompanyId))
+            ->when(! $isDemo, fn ($q) => $q->where('is_demo', false))
             ->orderBy('business_name')
             ->get();
 

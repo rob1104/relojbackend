@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Spatie\Activitylog\Models\Activity;
@@ -35,6 +36,11 @@ class ActivityLogController extends Controller
     {
         $query = Activity::with('causer:id,name,email,role')
             ->orderByDesc('id');
+
+        if (ActiveCompany::isDemoUser($request)) {
+            $query->where('causer_type', User::class)
+                ->where('causer_id', $request->user()?->id);
+        }
 
         if ($search = trim((string) $request->input('search', ''))) {
             $like = "%{$search}%";

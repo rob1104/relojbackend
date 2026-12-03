@@ -671,7 +671,7 @@ class ScheduleController extends Controller
         $empName = $employeeSchedule->employee?->name ?? $employeeSchedule->biotime_emp_code;
 
         $syncedDelete = false;
-        if ($remotePk) {
+        if ($remotePk && ! ActiveCompany::isDemoUser($request)) {
             $syncedDelete = $this->bioTime->deleteRemoteSchedule((int) $remotePk);
             if (! $syncedDelete) {
                 DB::table('deleted_catalog_items')->insert([

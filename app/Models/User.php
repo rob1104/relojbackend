@@ -25,6 +25,7 @@ use App\Traits\AuditableActivity;
     'company_id',
     'phone',
     'active',
+    'is_demo',
     'last_login_at',
     'notes',
 ])]
@@ -43,6 +44,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'last_login_at' => 'datetime',
             'active' => 'boolean',
+            'is_demo' => 'boolean',
             'password' => 'hashed',
         ];
     }
