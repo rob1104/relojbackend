@@ -34,12 +34,14 @@ class DepartmentSchedule extends Model
         'employees_assigned_count',
         'synced_count',
         'notes',
+        'is_demo',
     ];
 
     protected function casts(): array
     {
         return [
             'auto_deduct_break' => 'boolean',
+            'is_demo' => 'boolean',
             'start_date' => 'date:Y-m-d',
             'end_date' => 'date:Y-m-d',
         ];

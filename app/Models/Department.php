@@ -19,10 +19,11 @@ class Department extends Model
         'parent_department',
         'employee_count',
         'resigned_count',
+        'is_demo',
     ];
 
     protected function casts(): array
     {
-        return ['needs_push' => 'boolean'];
+        return ['needs_push' => 'boolean', 'is_demo' => 'boolean'];
     }
 }

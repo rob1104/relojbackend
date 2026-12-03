@@ -24,14 +24,18 @@ class ScheduleController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        $isDemo = ActiveCompany::isDemoUser($request);
         $activeCompanyId = ActiveCompany::resolveId($request);
+        $demoCompanyIds = $isDemo ? [] : ActiveCompany::demoCompanyIds();
         $scopedEmpIds = $activeCompanyId !== null
             ? Employee::where('company_id', $activeCompanyId)->pluck('id')->all()
-            : null;
-        $breakRules = BreakRule::orderBy('name')->get();
+            : (! $isDemo && ! empty($demoCompanyIds)
+                ? Employee::where(fn ($q) => $q->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds))->pluck('id')->all()
+                : null);
+        $breakRules = BreakRule::where('is_demo', $isDemo)->orderBy('name')->get();
         $breakRulesById = $breakRules->keyBy('id');
 
-        $timetables = Timetable::orderBy('name')->get()->map(function (Timetable $t) use ($breakRulesById) {
+        $timetables = Timetable::where('is_demo', $isDemo)->orderBy('name')->get()->map(function (Timetable $t) use ($breakRulesById) {
             $br = $t->break_rule_id ? $breakRulesById->get($t->break_rule_id) : null;
             $breakMins = (int) ($t->break_minutes ?: ($br?->duration_minutes ?? 60));
 
@@ -46,7 +50,7 @@ class ScheduleController extends Controller
         });
         $ttByName = $timetables->keyBy(fn (array $t) => strtolower(trim((string) $t['name'])));
 
-        $shifts = Shift::orderBy('biotime_pk')->orderBy('name')->get()->map(function (Shift $s) use ($ttByName) {
+        $shifts = Shift::where('is_demo', $isDemo)->orderBy('biotime_pk')->orderBy('name')->get()->map(function (Shift $s) use ($ttByName) {
             $ttNames = array_values(array_filter(array_map('trim', explode(',', (string) $s->timetable))));
             $firstTt = null;
             foreach ($ttNames as $tn) {
@@ -120,6 +124,7 @@ class ScheduleController extends Controller
 
         $employees = Employee::where('active', true)
             ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
+            ->when(! $isDemo && ! empty($demoCompanyIds), fn ($q) => $q->where(fn ($sq) => $sq->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds)))
             ->orderByRaw('CAST(biotime_id AS UNSIGNED), biotime_id')
             ->get()
             ->map(function (Employee $emp) use ($latestScheduleByEmp) {
@@ -137,7 +142,7 @@ class ScheduleController extends Controller
                 ];
             });
 
-        $departmentSchedules = DepartmentSchedule::orderByDesc('id')->get()->map(fn (DepartmentSchedule $ds) => [
+        $departmentSchedules = DepartmentSchedule::where('is_demo', $isDemo)->orderByDesc('id')->get()->map(fn (DepartmentSchedule $ds) => [
             'id' => $ds->id,
             'department_id' => $ds->department_id,
             'department_code' => $ds->department_code,
@@ -164,7 +169,7 @@ class ScheduleController extends Controller
 
         $latestDeptSchedByDeptId = $departmentSchedules->groupBy('department_id')->map->first();
 
-        $departments = Department::orderBy('name')->get()->map(function (Department $dept) use ($employees, $latestDeptSchedByDeptId) {
+        $departments = Department::where('is_demo', $isDemo)->orderBy('name')->get()->map(function (Department $dept) use ($employees, $latestDeptSchedByDeptId) {
             $deptEmps = $employees->filter(
                 fn ($e) => strcasecmp(trim((string) $e['department']), trim((string) $dept->name)) === 0
             )->values();
@@ -192,8 +197,14 @@ class ScheduleController extends Controller
         ]);
     }
 
-    public function syncWithBioTime(): JsonResponse
+    public function syncWithBioTime(Request $request): JsonResponse
     {
+        if (ActiveCompany::isDemoUser($request)) {
+            return response()->json([
+                'message' => 'Horarios y turnos demo sincronizados (simulación Modo Demo).',
+                'demo_mode' => true,
+            ]);
+        }
         $token = $this->bioTime->authenticate();
 
         // 1. FASE IDA (PUSH): Procesar eliminaciones pendientes y envíos pendientes

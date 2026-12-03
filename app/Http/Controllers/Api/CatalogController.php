@@ -15,6 +15,7 @@ use App\Models\Position;
 use App\Models\Shift;
 use App\Models\Timetable;
 use App\Services\BioTimeApiService;
+use App\Support\ActiveCompany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,21 +26,31 @@ class CatalogController extends Controller
     public function __construct(
         private readonly BioTimeApiService $bioTime
     ) {}
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $activeCompanyId = ActiveCompany::resolveId($request);
+        $demoCompanyIds = $isDemo ? [] : ActiveCompany::demoCompanyIds();
+
         $employees = Employee::withCount(['events', 'corrections'])
+            ->when($activeCompanyId !== null, fn ($q) => $q->where('company_id', $activeCompanyId))
+            ->when(! $isDemo && ! empty($demoCompanyIds), fn ($q) => $q->where(fn ($sq) => $sq->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds)))
             ->orderByRaw('CAST(biotime_id AS UNSIGNED), biotime_id')
             ->get();
 
-        $areas = Area::orderByRaw('CAST(code AS UNSIGNED), code')->get();
-        $positions = Position::orderByRaw('CAST(code AS UNSIGNED), code')->get();
-        $departments = Department::orderByRaw('CAST(code AS UNSIGNED), code')->get();
-        $breakRules = BreakRule::orderBy('name')->get();
-        $devices = Device::orderBy('name')->get();
-        $timetables = Timetable::orderBy('name')->get();
-        $shifts = Shift::orderBy('name')->get();
-        $holidays = Holiday::orderBy('start_date')->get();
-        $companies = Company::withCount('employees')->orderBy('business_name')->get();
+        $areas = Area::where('is_demo', $isDemo)->orderByRaw('CAST(code AS UNSIGNED), code')->get();
+        $positions = Position::where('is_demo', $isDemo)->orderByRaw('CAST(code AS UNSIGNED), code')->get();
+        $departments = Department::where('is_demo', $isDemo)->orderByRaw('CAST(code AS UNSIGNED), code')->get();
+        $breakRules = BreakRule::where('is_demo', $isDemo)->orderBy('name')->get();
+        $devices = Device::where('is_demo', $isDemo)->orderBy('name')->get();
+        $timetables = Timetable::where('is_demo', $isDemo)->orderBy('name')->get();
+        $shifts = Shift::where('is_demo', $isDemo)->orderBy('name')->get();
+        $holidays = Holiday::where('is_demo', $isDemo)->orderBy('start_date')->get();
+        $companies = Company::withCount('employees')
+            ->when($isDemo, fn ($q) => $q->where('id', $activeCompanyId))
+            ->when(! $isDemo, fn ($q) => $q->where('is_demo', false))
+            ->orderBy('business_name')
+            ->get();
 
         return response()->json([
             'employees' => $employees,
@@ -254,7 +265,16 @@ class CatalogController extends Controller
             default => abort(404, 'Catálogo no válido'),
         };
 
-        $record->updateQuietly(['needs_push' => true]);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        $record->updateQuietly(['is_demo' => $isDemo, 'needs_push' => ! $isDemo]);
+        if ($isDemo) {
+            return response()->json([
+                'message' => 'Registro creado en Modo Demo (aislado de BioTime Pro).',
+                'synced_to_biotime' => true,
+                'record' => $record->fresh(),
+            ], 201);
+        }
+
         $pushRes = $this->bioTime->pushSingleRecord($type, $record);
 
         return response()->json([
@@ -377,7 +397,20 @@ class CatalogController extends Controller
             default => abort(404, 'Catálogo no válido'),
         };
 
-        $record->updateQuietly(['needs_push' => true]);
+        $isDemo = ActiveCompany::isDemoUser($request);
+        if ((bool) ($record->is_demo ?? false) !== $isDemo) {
+            abort(403, 'No tienes permiso para modificar este catálogo.');
+        }
+
+        $record->updateQuietly(['needs_push' => ! $isDemo]);
+        if ($isDemo) {
+            return response()->json([
+                'message' => 'Registro actualizado en Modo Demo (aislado de BioTime Pro).',
+                'synced_to_biotime' => true,
+                'record' => $record->fresh(),
+            ]);
+        }
+
         $pushRes = $this->bioTime->pushSingleRecord($type, $record);
 
         return response()->json([
@@ -389,8 +422,9 @@ class CatalogController extends Controller
         ]);
     }
 
-    public function destroy(string $type, int $id): JsonResponse
+    public function destroy(Request $request, string $type, int $id): JsonResponse
     {
+        $isDemo = ActiveCompany::isDemoUser($request);
         $record = match ($type) {
             'areas' => Area::findOrFail($id),
             'positions' => Position::findOrFail($id),
@@ -403,12 +437,20 @@ class CatalogController extends Controller
             default => abort(404, 'Catálogo no válido'),
         };
 
-        $uniqueKey = (string) ($record->code ?? $record->serial_number ?? $record->name ?? $record->id);
-        $this->bioTime->deleteRemoteRecord($type, $record->biotime_pk, $uniqueKey);
+        if ((bool) ($record->is_demo ?? false) !== $isDemo) {
+            abort(403, 'No tienes permiso para eliminar este catálogo.');
+        }
+
+        if (! $isDemo) {
+            $uniqueKey = (string) ($record->code ?? $record->serial_number ?? $record->name ?? $record->id);
+            $this->bioTime->deleteRemoteRecord($type, $record->biotime_pk, $uniqueKey);
+        }
         $record->delete();
 
         return response()->json([
-            'message' => 'Registro eliminado en Control Biotime-Xis y en BioTime Pro.',
+            'message' => $isDemo
+                ? 'Registro eliminado en Modo Demo.'
+                : 'Registro eliminado en Control Biotime-Xis y en BioTime Pro.',
         ]);
     }
 
@@ -435,11 +477,12 @@ class CatalogController extends Controller
             ['name' => 'Navidad (Art. 74 VIII LFT)', 'start_date' => "{$year}-12-25"],
         ];
 
+        $isDemo = ActiveCompany::isDemoUser($request);
         $created = 0;
         foreach ($lftHolidays as $item) {
             $holiday = Holiday::firstOrCreate(
-                ['start_date' => $item['start_date'], 'name' => $item['name']],
-                ['duration_days' => 1, 'needs_push' => true]
+                ['start_date' => $item['start_date'], 'name' => $item['name'], 'is_demo' => $isDemo],
+                ['duration_days' => 1, 'needs_push' => ! $isDemo, 'is_demo' => $isDemo]
             );
             if ($holiday->wasRecentlyCreated) {
                 $created++;

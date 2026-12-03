@@ -21,12 +21,14 @@ class Shift extends Model
         'auto_shift',
         'work_weekend',
         'weekly_schedule',
+        'is_demo',
     ];
 
     protected function casts(): array
     {
         return [
             'needs_push' => 'boolean',
+            'is_demo' => 'boolean',
             'work_weekend' => 'boolean',
             'weekly_schedule' => 'array',
         ];

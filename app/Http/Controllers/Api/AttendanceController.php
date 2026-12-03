@@ -220,7 +220,8 @@ class AttendanceController extends Controller
                 'end_date' => $es->end_date?->format('Y-m-d'),
             ]);
 
-        $departmentSchedules = DepartmentSchedule::orderByDesc('id')
+        $departmentSchedules = DepartmentSchedule::where('is_demo', $isDemo)
+            ->orderByDesc('id')
             ->get()
             ->map(fn (DepartmentSchedule $ds) => [
                 'id' => $ds->id,
@@ -259,10 +260,10 @@ class AttendanceController extends Controller
                 'week_start_day' => (int) ($c->week_start_day ?? 3),
             ]);
 
-        $timetablesById = Timetable::all()->keyBy('id');
-        $breakRulesById = BreakRule::all()->keyBy('id');
+        $timetablesById = Timetable::where('is_demo', $isDemo)->get()->keyBy('id');
+        $breakRulesById = BreakRule::where('is_demo', $isDemo)->get()->keyBy('id');
         $shiftDailySchedules = [];
-        foreach (Shift::all() as $shift) {
+        foreach (Shift::where('is_demo', $isDemo)->get() as $shift) {
             if (! is_array($shift->weekly_schedule)) {
                 continue;
             }
@@ -297,7 +298,8 @@ class AttendanceController extends Controller
             $shiftDailySchedules[strtolower(trim($shift->name))] = $dayMap;
         }
 
-        $holidays = Holiday::orderBy('start_date')
+        $holidays = Holiday::where('is_demo', $isDemo)
+            ->orderBy('start_date')
             ->get()
             ->map(fn (Holiday $h) => [
                 'id' => $h->id,

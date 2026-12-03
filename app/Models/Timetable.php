@@ -44,6 +44,7 @@ class Timetable extends Model
         'overtime_level1_hours',
         'overtime_level2_hours',
         'overtime_level3_hours',
+        'is_demo',
     ];
 
     protected function casts(): array
@@ -51,6 +52,7 @@ class Timetable extends Model
         return [
             'work_day' => 'float',
             'needs_push' => 'boolean',
+            'is_demo' => 'boolean',
             'auto_deduct_break' => 'boolean',
             'is_24h' => 'boolean',
             'cross_day' => 'integer',

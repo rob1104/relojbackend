@@ -181,8 +181,14 @@ class LeaveController extends Controller
         ]);
     }
 
-    public function syncWithBioTime(): JsonResponse
+    public function syncWithBioTime(Request $request): JsonResponse
     {
+        if (ActiveCompany::isDemoUser($request)) {
+            return response()->json([
+                'message' => 'Vacaciones e incapacidades demo sincronizadas (simulación Modo Demo).',
+                'demo_mode' => true,
+            ]);
+        }
         $token = $this->bioTime->authenticate();
 
         $pushedCount = 0;

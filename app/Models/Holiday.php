@@ -19,12 +19,14 @@ class Holiday extends Model
         'duration_days',
         'department_name',
         'notes',
+        'is_demo',
     ];
 
     protected function casts(): array
     {
         return [
             'needs_push' => 'boolean',
+            'is_demo' => 'boolean',
             'start_date' => 'date:Y-m-d',
             'duration_days' => 'integer',
         ];

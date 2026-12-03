@@ -2,14 +2,23 @@
 
 namespace App\Services;
 
+use App\Models\Area;
 use App\Models\AttendanceCorrection;
 use App\Models\AttendanceCorrectionLog;
 use App\Models\AttendanceEvent;
+use App\Models\BreakRule;
 use App\Models\Company;
+use App\Models\Department;
+use App\Models\DepartmentSchedule;
+use App\Models\Device;
 use App\Models\Employee;
 use App\Models\EmployeeLeave;
 use App\Models\EmployeeSchedule;
+use App\Models\Holiday;
 use App\Models\ImportBatch;
+use App\Models\Position;
+use App\Models\Shift;
+use App\Models\Timetable;
 use App\Models\User;
 use App\Models\WeekLock;
 use Carbon\Carbon;
@@ -64,7 +73,7 @@ class DemoModeService
             ])->saveQuietly();
         }
 
-        if (Employee::where('company_id', $company->id)->count() === 0) {
+        if (Employee::where('company_id', $company->id)->count() === 0 || Department::where('is_demo', true)->count() === 0) {
             $this->resetDemoData($user);
         }
 
@@ -100,6 +109,199 @@ class DemoModeService
             WeekLock::where('company_id', $company->id)->delete();
             Employee::where('company_id', $company->id)->delete();
 
+            // Limpiar catálogos demo aislados
+            DepartmentSchedule::where('is_demo', true)->delete();
+            Shift::where('is_demo', true)->delete();
+            Timetable::where('is_demo', true)->delete();
+            BreakRule::where('is_demo', true)->delete();
+            Holiday::where('is_demo', true)->delete();
+            Device::where('is_demo', true)->delete();
+            Position::where('is_demo', true)->delete();
+            Area::where('is_demo', true)->delete();
+            Department::where('is_demo', true)->delete();
+
+            // Sembrar catálogos ficticios exclusivos del Modo Demo
+            $demoDepts = [
+                ['code' => 'DEMO-D1', 'name' => 'ADMINISTRACIÓN', 'employee_count' => 3],
+                ['code' => 'DEMO-D2', 'name' => 'OPERACIONES', 'employee_count' => 3],
+                ['code' => 'DEMO-D3', 'name' => 'VENTAS', 'employee_count' => 2],
+                ['code' => 'DEMO-D4', 'name' => 'LOGÍSTICA', 'employee_count' => 2],
+            ];
+            foreach ($demoDepts as $d) {
+                Department::create(array_merge($d, ['is_demo' => true, 'needs_push' => false]));
+            }
+
+            $demoAreas = [
+                ['code' => 'DEMO-A1', 'name' => 'OFICINA CENTRAL', 'device_count' => 1, 'employee_count' => 3],
+                ['code' => 'DEMO-A2', 'name' => 'PLANTA NORTE', 'device_count' => 1, 'employee_count' => 2],
+                ['code' => 'DEMO-A3', 'name' => 'PLANTA SUR', 'device_count' => 0, 'employee_count' => 1],
+                ['code' => 'DEMO-A4', 'name' => 'SUCURSAL CENTRO', 'device_count' => 0, 'employee_count' => 2],
+                ['code' => 'DEMO-A5', 'name' => 'ALMACÉN GENERAL', 'device_count' => 0, 'employee_count' => 2],
+            ];
+            foreach ($demoAreas as $a) {
+                Area::create(array_merge($a, ['is_demo' => true, 'needs_push' => false]));
+            }
+
+            $demoPositions = [
+                ['code' => 'DEMO-P01', 'name' => 'GERENTE ADMINISTRATIVO'],
+                ['code' => 'DEMO-P02', 'name' => 'ANALISTA DE NÓMINA'],
+                ['code' => 'DEMO-P03', 'name' => 'SUPERVISOR DE PLANTA'],
+                ['code' => 'DEMO-P04', 'name' => 'OPERADOR TÉCNICO'],
+                ['code' => 'DEMO-P05', 'name' => 'INSPECTOR DE CALIDAD'],
+                ['code' => 'DEMO-P06', 'name' => 'EJECUTIVO COMERCIAL'],
+                ['code' => 'DEMO-P07', 'name' => 'COORDINADOR DE VENTAS'],
+                ['code' => 'DEMO-P08', 'name' => 'JEFE DE ALMACÉN'],
+                ['code' => 'DEMO-P09', 'name' => 'VELADOR / DESPACHO NOCTURNO'],
+                ['code' => 'DEMO-P10', 'name' => 'AUXILIAR DE RECURSOS HUMANOS'],
+            ];
+            foreach ($demoPositions as $p) {
+                Position::create(array_merge($p, ['employee_count' => 1, 'is_demo' => true, 'needs_push' => false]));
+            }
+
+            Device::create([
+                'serial_number' => 'DEMO-SN-001',
+                'name' => 'Checador Entrada Principal (Demo)',
+                'terminal_name' => 'DEMO-ENTRADA',
+                'area' => 'OFICINA CENTRAL',
+                'ip_address' => '10.0.0.101',
+                'state' => 1,
+                'users_count' => 10,
+                'fingerprints_count' => 10,
+                'faces_count' => 10,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            Device::create([
+                'serial_number' => 'DEMO-SN-002',
+                'name' => 'Checador Planta Norte (Demo)',
+                'terminal_name' => 'DEMO-PLANTA',
+                'area' => 'PLANTA NORTE',
+                'ip_address' => '10.0.0.102',
+                'state' => 1,
+                'users_count' => 6,
+                'fingerprints_count' => 6,
+                'faces_count' => 6,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+
+            $br60 = BreakRule::create([
+                'name' => 'Comida 60m (Demo)',
+                'start_time' => '13:00',
+                'end_time' => '14:00',
+                'duration_minutes' => 60,
+                'calculation_type' => 'Auto-deduct',
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            $br45 = BreakRule::create([
+                'name' => 'Comida 45m (Demo)',
+                'start_time' => '18:00',
+                'end_time' => '18:45',
+                'duration_minutes' => 45,
+                'calculation_type' => 'Auto-deduct',
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            $br30 = BreakRule::create([
+                'name' => 'Descanso 30m (Demo)',
+                'start_time' => '10:00',
+                'end_time' => '10:30',
+                'duration_minutes' => 30,
+                'calculation_type' => 'Auto-deduct',
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+
+            $ttDiurno = Timetable::create([
+                'name' => 'Diurno 08:00-17:00 (Demo)',
+                'check_in' => '08:00',
+                'check_out' => '17:00',
+                'work_time_minutes' => 480,
+                'break_minutes' => 60,
+                'break_rule_id' => $br60->id,
+                'break_rule_ids' => [$br60->id],
+                'break_mode' => 'fixed',
+                'work_day' => 1.0,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            $ttMatutino = Timetable::create([
+                'name' => 'Matutino 06:00-14:30 (Demo)',
+                'check_in' => '06:00',
+                'check_out' => '14:30',
+                'work_time_minutes' => 480,
+                'break_minutes' => 30,
+                'break_rule_id' => $br30->id,
+                'break_rule_ids' => [$br30->id],
+                'break_mode' => 'fixed',
+                'work_day' => 1.0,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            $ttVespertino = Timetable::create([
+                'name' => 'Vespertino 14:00-22:00 (Demo)',
+                'check_in' => '14:00',
+                'check_out' => '22:00',
+                'work_time_minutes' => 450,
+                'break_minutes' => 45,
+                'break_rule_id' => $br45->id,
+                'break_rule_ids' => [$br45->id],
+                'break_mode' => 'fixed',
+                'work_day' => 1.0,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+            $ttNocturno = Timetable::create([
+                'name' => 'Nocturno 22:00-06:00 (Demo)',
+                'check_in' => '22:00',
+                'check_out' => '06:00',
+                'cross_day' => 1,
+                'work_time_minutes' => 420,
+                'break_minutes' => 35,
+                'break_mode' => 'fixed',
+                'work_day' => 1.0,
+                'is_demo' => true,
+                'needs_push' => false,
+            ]);
+
+            $shiftByName = [];
+            foreach ([
+                ['Turno Diurno 08:00-17:00', $ttDiurno],
+                ['Turno Matutino 06:00-14:30', $ttMatutino],
+                ['Turno Vespertino 14:00-22:00', $ttVespertino],
+                ['Turno Nocturno 22:00-06:00', $ttNocturno],
+            ] as [$sName, $tt]) {
+                $shiftByName[$sName] = Shift::create([
+                    'name' => "{$sName} (Demo)",
+                    'timetable' => $tt->name,
+                    'unit' => 'Semana',
+                    'cycle' => 1,
+                    'work_weekend' => true,
+                    'weekly_schedule' => [
+                        'sun' => null,
+                        'mon' => $tt->id,
+                        'tue' => $tt->id,
+                        'wed' => $tt->id,
+                        'thu' => $tt->id,
+                        'fri' => $tt->id,
+                        'sat' => $tt->id,
+                    ],
+                    'is_demo' => true,
+                    'needs_push' => false,
+                ]);
+            }
+
+            $yr = now()->year;
+            foreach ([
+                ['name' => 'Año Nuevo (Demo LFT)', 'start_date' => "{$yr}-01-01"],
+                ['name' => 'Día del Trabajo (Demo LFT)', 'start_date' => "{$yr}-05-01"],
+                ['name' => 'Día de la Independencia (Demo LFT)', 'start_date' => "{$yr}-09-16"],
+                ['name' => 'Navidad (Demo LFT)', 'start_date' => "{$yr}-12-25"],
+            ] as $hol) {
+                Holiday::create(array_merge($hol, ['duration_days' => 1, 'is_demo' => true, 'needs_push' => false]));
+            }
+
             $roster = $this->demoRosterDefinitions();
             $createdEmployees = [];
             $yearStart = now()->startOfYear()->format('Y-m-d');
@@ -131,10 +333,12 @@ class DemoModeService
                 ]);
                 $createdEmployees[$item['biotime_id']] = $emp;
 
+                $demoShift = $shiftByName[$item['shift_name']] ?? null;
                 EmployeeSchedule::create([
                     'employee_id' => $emp->id,
                     'biotime_emp_code' => $emp->biotime_id,
-                    'shift_name' => $item['shift_name'],
+                    'shift_id' => $demoShift?->id,
+                    'shift_name' => $demoShift?->name ?? $item['shift_name'],
                     'timetable_name' => $item['timetable_name'],
                     'check_in' => $item['check_in'],
                     'check_out' => $item['check_out'],
