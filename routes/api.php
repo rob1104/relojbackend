@@ -65,6 +65,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/schedules/assign-employees', [ScheduleController::class, 'assignEmployees']);
         Route::post('/schedules/assign-department', [ScheduleController::class, 'assignDepartment']);
         Route::patch('/schedules/timetables/{timetable}/break', [ScheduleController::class, 'updateTimetableBreak']);
+        Route::post('/schedules/shifts', [ScheduleController::class, 'storeShift']);
         Route::put('/schedules/shifts/{shift}', [ScheduleController::class, 'updateShift']);
         Route::delete('/schedules/employee/{employeeSchedule}', [ScheduleController::class, 'destroyEmployeeSchedule']);
 

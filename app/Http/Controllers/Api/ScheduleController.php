@@ -749,9 +749,88 @@ class ScheduleController extends Controller
         ]);
     }
 
+    public function storeShift(Request $request): JsonResponse
+    {
+        $validated = $this->validateShiftPayload($request);
+        [$weekly, $orderedUniqueNames] = $this->normalizeShiftWeeklySchedule($validated['weekly_schedule'] ?? []);
+        $isDemo = ActiveCompany::isDemoUser($request);
+
+        $shift = Shift::create([
+            'name' => trim($validated['name']),
+            'unit' => $validated['unit'],
+            'cycle' => (int) $validated['cycle'],
+            'auto_shift' => ! empty($validated['auto_shift']) ? 'True' : 'False',
+            'work_weekend' => (bool) ($validated['work_weekend'] ?? ($weekly['sat'] || $weekly['sun'])),
+            'weekly_schedule' => $weekly,
+            'timetable' => count($orderedUniqueNames) ? implode(',', $orderedUniqueNames) : trim($validated['name']),
+            'is_demo' => $isDemo,
+            'needs_push' => ! $isDemo,
+        ]);
+
+        if ($isDemo) {
+            return response()->json([
+                'message' => "Turno \"{$shift->name}\" creado en Modo Demo.",
+                'synced_to_biotime' => true,
+                'shift' => $shift->fresh(),
+            ], 201);
+        }
+
+        $pushRes = $this->bioTime->pushSingleRecord('shifts', $shift);
+        $msg = ! empty($pushRes['synced'])
+            ? "Turno \"{$shift->name}\" creado y sincronizado con BioTime Pro."
+            : "Turno \"{$shift->name}\" creado localmente (pendiente de enviar a BioTime Pro).";
+
+        return response()->json([
+            'message' => $msg,
+            'synced_to_biotime' => ! empty($pushRes['synced']),
+            'shift' => $shift->fresh(),
+        ], 201);
+    }
+
     public function updateShift(Request $request, Shift $shift): JsonResponse
     {
-        $validated = $request->validate([
+        $isDemo = ActiveCompany::isDemoUser($request);
+        if ((bool) ($shift->is_demo ?? false) !== $isDemo) {
+            abort(403, 'No tienes permiso para modificar este turno.');
+        }
+
+        $validated = $this->validateShiftPayload($request);
+        [$weekly, $orderedUniqueNames] = $this->normalizeShiftWeeklySchedule($validated['weekly_schedule'] ?? []);
+
+        $shift->update([
+            'name' => trim($validated['name']),
+            'unit' => $validated['unit'],
+            'cycle' => (int) $validated['cycle'],
+            'auto_shift' => ! empty($validated['auto_shift']) ? 'True' : 'False',
+            'work_weekend' => (bool) ($validated['work_weekend'] ?? ($weekly['sat'] || $weekly['sun'])),
+            'weekly_schedule' => $weekly,
+            'timetable' => count($orderedUniqueNames) ? implode(',', $orderedUniqueNames) : $shift->timetable,
+            'needs_push' => ! $isDemo,
+        ]);
+
+        if ($isDemo) {
+            return response()->json([
+                'message' => "Turno \"{$shift->name}\" actualizado en Modo Demo.",
+                'synced_to_biotime' => true,
+                'shift' => $shift->fresh(),
+            ]);
+        }
+
+        $pushRes = $this->bioTime->pushSingleRecord('shifts', $shift);
+        $msg = ! empty($pushRes['synced'])
+            ? "Turno \"{$shift->name}\" actualizado y sincronizado con BioTime Pro."
+            : "Turno \"{$shift->name}\" actualizado localmente (pendiente de enviar a BioTime Pro).";
+
+        return response()->json([
+            'message' => $msg,
+            'synced_to_biotime' => ! empty($pushRes['synced']),
+            'shift' => $shift->fresh(),
+        ]);
+    }
+
+    private function validateShiftPayload(Request $request): array
+    {
+        return $request->validate([
             'name' => ['required', 'string', 'max:191'],
             'unit' => ['required', 'string', 'max:40'],
             'cycle' => ['required', 'integer', 'min:1', 'max:366'],
@@ -766,12 +845,15 @@ class ScheduleController extends Controller
             'weekly_schedule.fri' => ['nullable', 'integer', 'exists:timetables,id'],
             'weekly_schedule.sat' => ['nullable', 'integer', 'exists:timetables,id'],
         ]);
+    }
 
+    private function normalizeShiftWeeklySchedule(array $rawSchedule): array
+    {
         $days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
         $weekly = [];
         $ttIds = [];
         foreach ($days as $d) {
-            $val = $validated['weekly_schedule'][$d] ?? null;
+            $val = $rawSchedule[$d] ?? null;
             $weekly[$d] = $val ? (int) $val : null;
             if ($val) {
                 $ttIds[] = (int) $val;
@@ -792,21 +874,7 @@ class ScheduleController extends Controller
             }
         }
 
-        $shift->update([
-            'name' => trim($validated['name']),
-            'unit' => $validated['unit'],
-            'cycle' => (int) $validated['cycle'],
-            'auto_shift' => ! empty($validated['auto_shift']) ? 'True' : 'False',
-            'work_weekend' => (bool) ($validated['work_weekend'] ?? ($weekly['sat'] || $weekly['sun'])),
-            'weekly_schedule' => $weekly,
-            'timetable' => count($orderedUniqueNames) ? implode(',', $orderedUniqueNames) : $shift->timetable,
-            'needs_push' => true,
-        ]);
-
-        return response()->json([
-            'message' => "Turno \"{$shift->name}\" actualizado correctamente.",
-            'shift' => $shift->fresh(),
-        ]);
+        return [$weekly, $orderedUniqueNames];
     }
 
     private function resolveBreakConfig(array $validated, array $shiftMeta, $breakRulesById): array
