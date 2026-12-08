@@ -554,15 +554,15 @@ class BioTimeApiService
                     if ($type === 'employees' && $record->biotime_pk) {
                         $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num, $token);
                     } elseif ($type === 'shifts' && $record->biotime_pk) {
-                        $webOk = $this->pushWebShiftSchedule($record, (int) $record->biotime_pk, $token);
-                        if (! $webOk) {
+                        $webRes = $this->pushWebShiftSchedule($record, (int) $record->biotime_pk, $token);
+                        if (empty($webRes['ok'])) {
                             $record->updateQuietly(['needs_push' => true]);
 
                             return [
                                 'synced' => false,
                                 'action' => 'updated_partial',
                                 'biotime_pk' => $record->biotime_pk,
-                                'error' => 'El turno se actualizó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb).',
+                                'error' => 'El turno se actualizó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb): '.($webRes['error'] ?? 'Error desconocido'),
                             ];
                         }
                     }
@@ -585,8 +585,8 @@ class BioTimeApiService
                 if ($type === 'employees' && $remoteId) {
                     $this->pushWebPayrollNum($remoteId, $record->payroll_num, $token);
                 } elseif ($type === 'shifts' && $remoteId) {
-                    $webOk = $this->pushWebShiftSchedule($record, $remoteId, $token);
-                    if (! $webOk) {
+                    $webRes = $this->pushWebShiftSchedule($record, $remoteId, $token);
+                    if (empty($webRes['ok'])) {
                         $record->updateQuietly([
                             'biotime_pk' => $remoteId,
                             'needs_push' => true,
@@ -596,7 +596,7 @@ class BioTimeApiService
                             'synced' => false,
                             'action' => 'created_partial',
                             'biotime_pk' => $remoteId,
-                            'error' => 'El turno se creó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb).',
+                            'error' => 'El turno se creó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb): '.($webRes['error'] ?? 'Error desconocido'),
                         ];
                     }
                 }
@@ -624,9 +624,9 @@ class BioTimeApiService
         }
     }
 
-    private function createAuthenticatedWebClient(): ?\GuzzleHttp\Client
+    private function createAuthenticatedWebClient(bool $forceFresh = false): ?\GuzzleHttp\Client
     {
-        if ($this->cachedWebClient !== null) {
+        if (! $forceFresh && $this->cachedWebClient !== null) {
             return $this->cachedWebClient;
         }
 
@@ -642,6 +642,7 @@ class BioTimeApiService
                     'timeout' => 15,
                     'allow_redirects' => true,
                     'http_errors' => false,
+                    'verify' => false,
                 ]);
                 $loginPage = $client->get("{$baseUrl}/login/");
                 if ($loginPage->getStatusCode() !== 200) {
@@ -823,36 +824,63 @@ class BioTimeApiService
     /**
      * Actualiza la programación diaria (Dom-Sáb) de un turno vía formulario web de BioTime Pro.
      * No depende de ext-dom (DOMDocument) para máxima compatibilidad en servidores Linux/Windows.
+     *
+     * @return array{ok: bool, error: ?string}
      */
-    public function pushWebShiftSchedule(Shift $shift, int $biotimePk, ?string $token = null): bool
+    public function pushWebShiftSchedule(Shift $shift, int $biotimePk, ?string $token = null): array
     {
         try {
             $client = $this->createAuthenticatedWebClient();
             if (! $client) {
+                $err = 'No se pudo iniciar sesión web en BioTime Pro (/login/).';
                 \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule: web login failed', [
                     'shift_id' => $shift->id,
                     'biotime_pk' => $biotimePk,
                 ]);
 
-                return false;
+                return ['ok' => false, 'error' => $err];
             }
             $baseUrl = $this->getBaseUrl();
             $url = "{$baseUrl}/att/attshift/{$biotimePk}/change/";
             $res = $client->get($url);
+            $html = (string) $res->getBody();
+
+            // Si la sesión cacheada expiró o devolvió login, reintentar una vez con sesión nueva
+            if ($res->getStatusCode() !== 200 || ! str_contains($html, 'daily_shift')) {
+                $client = $this->createAuthenticatedWebClient(true);
+                if (! $client) {
+                    return ['ok' => false, 'error' => 'Sesión web expirada y no se pudo reautenticar.'];
+                }
+                $res = $client->get($url);
+                $html = (string) $res->getBody();
+            }
+
             if ($res->getStatusCode() !== 200) {
+                $err = "GET /att/attshift/{$biotimePk}/change/ devolvió HTTP {$res->getStatusCode()}.";
                 \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule: GET change page failed', [
                     'shift_id' => $shift->id,
                     'biotime_pk' => $biotimePk,
                     'status' => $res->getStatusCode(),
                 ]);
 
-                return false;
+                return ['ok' => false, 'error' => $err];
             }
-            $html = (string) $res->getBody();
 
             $csrf = '';
             if (preg_match('/name=["\']csrfmiddlewaretoken["\'][^>]*value=["\']([^"\']+)["\']|value=["\']([^"\']+)["\'][^>]*name=["\']csrfmiddlewaretoken["\']/i', $html, $m)) {
                 $csrf = $m[1] !== '' ? $m[1] : ($m[2] ?? '');
+            }
+            if ($csrf === '') {
+                return ['ok' => false, 'error' => 'No se encontró csrfmiddlewaretoken en el formulario web de BioTime Pro.'];
+            }
+
+            $companyVal = '1';
+            if (preg_match('/<select[^>]*name=["\']company["\'][^>]*>(.*?)<\/select>/is', $html, $sm)) {
+                if (preg_match('/<option[^>]*value=["\']([^"\']+)["\'][^>]*selected/i', $sm[1], $om)) {
+                    $companyVal = $om[1];
+                } elseif (preg_match('/<option[^>]*selected[^>]*value=["\']([^"\']+)["\']/i', $sm[1], $om)) {
+                    $companyVal = $om[1];
+                }
             }
 
             $dayMap = ['sun' => 0, 'mon' => 1, 'tue' => 2, 'wed' => 3, 'thu' => 4, 'fri' => 5, 'sat' => 6];
@@ -879,8 +907,8 @@ class BioTimeApiService
 
             $unitStr = strtolower((string) ($shift->unit ?? 'semana'));
             $unitInt = match (true) {
-                str_contains($unitStr, 'mes') => '2',
-                str_contains($unitStr, 'dia') || str_contains($unitStr, 'día') => '0',
+                str_contains($unitStr, 'mes') || str_contains($unitStr, 'month') => '2',
+                str_contains($unitStr, 'dia') || str_contains($unitStr, 'día') || str_contains($unitStr, 'day') => '0',
                 default => '1',
             };
             $cycleCount = max(1, (int) ($shift->cycle ?: 1));
@@ -907,7 +935,7 @@ class BioTimeApiService
                 'days' => '',
                 'csrfmiddlewaretoken' => $csrf,
                 'alias' => (string) $shift->name,
-                'company' => '1',
+                'company' => $companyVal ?: '1',
                 'cycle_unit' => $unitInt,
                 'shift_cycle' => (string) $cycleCount,
                 'frame-timetabel-search' => '',
@@ -924,21 +952,26 @@ class BioTimeApiService
                 'headers' => [
                     'Referer' => $url,
                     'X-Requested-With' => 'XMLHttpRequest',
+                    'X-CSRFToken' => $csrf,
                 ],
             ]);
 
-            $json = json_decode((string) $post->getBody(), true);
+            $bodyStr = (string) $post->getBody();
+            $json = json_decode($bodyStr, true);
             $ok = $post->getStatusCode() === 200 && is_array($json) && (int) ($json['code'] ?? -1) === 0;
             if (! $ok) {
+                $err = "HTTP {$post->getStatusCode()} - ".substr(strip_tags($bodyStr), 0, 180);
                 \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule failed', [
                     'shift_id' => $shift->id,
                     'biotime_pk' => $biotimePk,
                     'status' => $post->getStatusCode(),
-                    'body' => substr((string) $post->getBody(), 0, 500),
+                    'body' => substr($bodyStr, 0, 500),
                 ]);
+
+                return ['ok' => false, 'error' => $err];
             }
 
-            return $ok;
+            return ['ok' => true, 'error' => null];
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule exception', [
                 'shift_id' => $shift->id,
@@ -946,7 +979,7 @@ class BioTimeApiService
                 'error' => $e->getMessage(),
             ]);
 
-            return false;
+            return ['ok' => false, 'error' => $e->getMessage()];
         }
     }
 
