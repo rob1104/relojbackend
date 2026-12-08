@@ -230,13 +230,19 @@ class BioTimeApiService
         }
 
         if ($type === 'timetables') {
-            $inHms = $this->normalizeTimeHms($record->check_in, '08:00:00');
-            $outHms = $this->normalizeTimeHms($record->check_out, '18:00:00');
-            $spanDuration = $this->diffMinutesBetweenTimes($inHms, $outHms, 540);
-            $workMins = (int) ($record->work_time_minutes ?: $spanDuration);
+            $modeStr = strtolower(trim((string) ($record->type ?? 'normal')));
+            $useModeInt = (str_contains($modeStr, 'flex') || $modeStr === '1') ? 1 : 0;
 
-            $modeStr = strtolower((string) ($record->type ?? 'normal'));
-            $useModeInt = str_contains($modeStr, 'flex') ? 1 : 0;
+            if ($useModeInt === 1) {
+                $inHms = '00:00:00';
+                $spanDuration = 1439;
+                $workMins = $record->work_time_minutes !== null ? (int) $record->work_time_minutes : 480;
+            } else {
+                $inHms = $this->normalizeTimeHms($record->check_in, '08:00:00');
+                $outHms = $this->normalizeTimeHms($record->check_out, '18:00:00');
+                $spanDuration = $this->diffMinutesBetweenTimes($inHms, $outHms, 540);
+                $workMins = (int) ($record->work_time_minutes ?: $spanDuration);
+            }
 
             $breakIds = is_array($record->break_rule_ids) && count($record->break_rule_ids) > 0
                 ? $record->break_rule_ids
@@ -514,7 +520,17 @@ class BioTimeApiService
                     if ($type === 'employees' && $record->biotime_pk) {
                         $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num, $token);
                     } elseif ($type === 'shifts' && $record->biotime_pk) {
-                        $this->pushWebShiftSchedule($record, (int) $record->biotime_pk);
+                        $webOk = $this->pushWebShiftSchedule($record, (int) $record->biotime_pk, $token);
+                        if (! $webOk) {
+                            $record->updateQuietly(['needs_push' => true]);
+
+                            return [
+                                'synced' => false,
+                                'action' => 'updated_partial',
+                                'biotime_pk' => $record->biotime_pk,
+                                'error' => 'El turno se actualizó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb).',
+                            ];
+                        }
                     }
                     $record->updateQuietly(['needs_push' => false]);
 
@@ -535,7 +551,20 @@ class BioTimeApiService
                 if ($type === 'employees' && $remoteId) {
                     $this->pushWebPayrollNum($remoteId, $record->payroll_num, $token);
                 } elseif ($type === 'shifts' && $remoteId) {
-                    $this->pushWebShiftSchedule($record, $remoteId);
+                    $webOk = $this->pushWebShiftSchedule($record, $remoteId, $token);
+                    if (! $webOk) {
+                        $record->updateQuietly([
+                            'biotime_pk' => $remoteId,
+                            'needs_push' => true,
+                        ]);
+
+                        return [
+                            'synced' => false,
+                            'action' => 'created_partial',
+                            'biotime_pk' => $remoteId,
+                            'error' => 'El turno se creó en BioTime Pro pero no se pudo guardar la programación semanal (Dom-Sáb).',
+                        ];
+                    }
                 }
                 $record->updateQuietly([
                     'biotime_pk' => $remoteId ?: $record->biotime_pk,
@@ -750,7 +779,7 @@ class BioTimeApiService
     /**
      * Actualiza la programación diaria (Dom-Sáb) de un turno vía formulario web de BioTime Pro.
      */
-    public function pushWebShiftSchedule(Shift $shift, int $biotimePk): bool
+    public function pushWebShiftSchedule(Shift $shift, int $biotimePk, ?string $token = null): bool
     {
         try {
             $client = $this->createAuthenticatedWebClient();
@@ -800,19 +829,25 @@ class BioTimeApiService
                 $formParams[$name] = $selectedVal;
             }
 
-            $dayMap = ['sun' => '0', 'mon' => '1', 'tue' => '2', 'wed' => '3', 'thu' => '4', 'fri' => '5', 'sat' => '6'];
+            $dayMap = ['sun' => 0, 'mon' => 1, 'tue' => 2, 'wed' => 3, 'thu' => 4, 'fri' => 5, 'sat' => 6];
             $weekly = is_array($shift->weekly_schedule) ? $shift->weekly_schedule : [];
             $ttIds = array_values(array_unique(array_filter(array_map('intval', array_values($weekly)))));
             $timetables = Timetable::whereIn('id', $ttIds)->get()->keyBy('id');
 
-            $dailyShift = [];
-            $displayRow = ['0' => '', '1' => '', '2' => '', '3' => '', '4' => '', '5' => '', '6' => '', 'cycle' => 1];
-            foreach ($dayMap as $dayKey => $idx) {
-                $localId = isset($weekly[$dayKey]) ? (int) $weekly[$dayKey] : 0;
-                $tt = $localId ? $timetables->get($localId) : null;
-                if ($tt && $tt->biotime_pk) {
-                    $dailyShift[$idx] = (string) $tt->biotime_pk;
-                    $displayRow[$idx] = (string) $tt->name;
+            // Asegurar que cada horario asignado tenga biotime_pk antes de enviarlo al turno
+            foreach ($timetables as $tt) {
+                if (! $tt->biotime_pk) {
+                    $tok = $token ?: $this->authenticate();
+                    $foundPk = $this->resolveRemotePkFromApi('timetables', $tt, $tok);
+                    if ($foundPk) {
+                        $tt->biotime_pk = $foundPk;
+                        $tt->updateQuietly(['biotime_pk' => $foundPk]);
+                    } else {
+                        $ttPush = $this->pushSingleRecord('timetables', $tt, $tok);
+                        if (! empty($ttPush['biotime_pk'])) {
+                            $tt->biotime_pk = (int) $ttPush['biotime_pk'];
+                        }
+                    }
                 }
             }
 
@@ -822,12 +857,31 @@ class BioTimeApiService
                 str_contains($unitStr, 'dia') || str_contains($unitStr, 'día') => '0',
                 default => '1',
             };
+            $cycleCount = max(1, (int) ($shift->cycle ?: 1));
+            $repeatWeeks = $unitInt === '1' ? min($cycleCount, 52) : 1;
+
+            $dailyShift = [];
+            $displayRows = [];
+            for ($c = 0; $c < $repeatWeeks; $c++) {
+                $displayRow = ['0' => '', '1' => '', '2' => '', '3' => '', '4' => '', '5' => '', '6' => '', 'cycle' => $c + 1];
+                foreach ($dayMap as $dayKey => $idx) {
+                    $localId = isset($weekly[$dayKey]) ? (int) $weekly[$dayKey] : 0;
+                    $tt = $localId ? $timetables->get($localId) : null;
+                    if ($tt && $tt->biotime_pk) {
+                        $slotKey = (string) ($c * 7 + $idx);
+                        $dailyShift[$slotKey] = (string) $tt->biotime_pk;
+                        $displayRow[(string) $idx] = (string) $tt->name;
+                    }
+                }
+                $displayRows[] = $displayRow;
+            }
 
             $formParams['alias'] = (string) $shift->name;
+            $formParams['company'] = ($formParams['company'] ?? '') !== '' ? $formParams['company'] : '1';
             $formParams['cycle_unit'] = $unitInt;
-            $formParams['shift_cycle'] = (string) ((int) ($shift->cycle ?: 1));
+            $formParams['shift_cycle'] = (string) $cycleCount;
             $formParams['daily_shift'] = empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE);
-            $formParams['daily_shift_display'] = json_encode([$displayRow], JSON_UNESCAPED_UNICODE);
+            $formParams['daily_shift_display'] = json_encode($displayRows, JSON_UNESCAPED_UNICODE);
 
             if (strtolower((string) $shift->auto_shift) === 'true') {
                 $formParams['auto_shift'] = 'on';
@@ -844,9 +898,24 @@ class BioTimeApiService
             ]);
 
             $json = json_decode((string) $post->getBody(), true);
+            $ok = $post->getStatusCode() === 200 && is_array($json) && (int) ($json['code'] ?? -1) === 0;
+            if (! $ok) {
+                \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule failed', [
+                    'shift_id' => $shift->id,
+                    'biotime_pk' => $biotimePk,
+                    'status' => $post->getStatusCode(),
+                    'body' => substr((string) $post->getBody(), 0, 500),
+                ]);
+            }
 
-            return $post->getStatusCode() === 200 && is_array($json) && (int) ($json['code'] ?? -1) === 0;
-        } catch (\Throwable) {
+            return $ok;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule exception', [
+                'shift_id' => $shift->id,
+                'biotime_pk' => $biotimePk,
+                'error' => $e->getMessage(),
+            ]);
+
             return false;
         }
     }

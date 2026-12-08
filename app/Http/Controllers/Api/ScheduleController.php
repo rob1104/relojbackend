@@ -242,6 +242,14 @@ class ScheduleController extends Controller
             }
         }
 
+        // 1b. Enviar horarios y turnos pendientes (needs_push = true) antes de descargar
+        foreach (Timetable::where('is_demo', false)->where('needs_push', true)->get() as $pendingTt) {
+            $this->bioTime->pushSingleRecord('timetables', $pendingTt, $token);
+        }
+        foreach (Shift::where('is_demo', false)->where('needs_push', true)->get() as $pendingShift) {
+            $this->bioTime->pushSingleRecord('shifts', $pendingShift, $token);
+        }
+
         // 2. FASE VUELTA (PULL): Sincronizar Descansos, Horarios y Turnos desde BioTime Pro
         $rawBreaks = $this->bioTime->fetchAllPages($token, '/att/api/breaktimes/', ['page_size' => 200]);
         foreach ($rawBreaks as $b) {
@@ -251,7 +259,7 @@ class ScheduleController extends Controller
             }
             $dur = (int) ($b['duration'] ?? 60);
             BreakRule::updateOrCreate(
-                ['name' => $bName],
+                ['name' => $bName, 'is_demo' => false],
                 [
                     'biotime_pk' => (int) ($b['id'] ?? 0) ?: null,
                     'needs_push' => false,
@@ -272,32 +280,35 @@ class ScheduleController extends Controller
             if ($tName === '') {
                 continue;
             }
-            $outTime = (string) ($ti['out_time'] ?? '18:00:00');
-            if (! empty($ti['cross_day']) && ! str_contains($outTime, '+')) {
+            $rawMode = strtolower(trim((string) ($ti['use_mode'] ?? 'normal')));
+            $isFlex = str_contains($rawMode, 'flex') || $rawMode === '1';
+            $inTime = $isFlex ? '00:00:00' : (string) ($ti['in_time'] ?? '08:00:00');
+            $outTime = $isFlex ? '23:59:59' : (string) ($ti['out_time'] ?? '18:00:00');
+            if (! $isFlex && ! empty($ti['cross_day']) && ! str_contains($outTime, '+')) {
                 $outTime .= '+1';
             }
-            $existingTt = Timetable::where('name', $tName)->first();
+            $existingTt = Timetable::where('name', $tName)->where('is_demo', false)->first();
             $remoteBreakMins = (int) ($ti['break_time_duration'] ?? 0);
             $remoteBreakPks = is_array($ti['break_time'] ?? null) ? $ti['break_time'] : [];
             $matchedBreakIds = ! empty($remoteBreakPks)
-                ? BreakRule::whereIn('biotime_pk', $remoteBreakPks)->pluck('id')->map(fn ($v) => (int) $v)->values()->all()
+                ? BreakRule::where('is_demo', false)->whereIn('biotime_pk', $remoteBreakPks)->pluck('id')->map(fn ($v) => (int) $v)->values()->all()
                 : ($existingTt?->break_rule_ids ?: ($existingTt?->break_rule_id ? [$existingTt->break_rule_id] : []));
             if (empty($matchedBreakIds) && $remoteBreakMins > 0) {
-                $autoBr = BreakRule::where('duration_minutes', $remoteBreakMins)->value('id');
+                $autoBr = BreakRule::where('is_demo', false)->where('duration_minutes', $remoteBreakMins)->value('id');
                 if ($autoBr) {
                     $matchedBreakIds = [(int) $autoBr];
                 }
             }
             Timetable::updateOrCreate(
-                ['name' => $tName],
+                ['name' => $tName, 'is_demo' => false],
                 [
                     'biotime_pk' => (int) ($ti['id'] ?? 0) ?: null,
                     'needs_push' => false,
-                    'type' => (string) ($ti['use_mode'] ?? 'Normal'),
+                    'type' => $isFlex ? 'Flexible' : 'Normal',
                     'is_24h' => ! empty($ti['is_24h']),
-                    'check_in' => (string) ($ti['in_time'] ?? '08:00:00'),
+                    'check_in' => $inTime,
                     'check_out' => $outTime,
-                    'cross_day' => (int) ($ti['cross_day'] ?? 0),
+                    'cross_day' => $isFlex ? 0 : (int) ($ti['cross_day'] ?? 0),
                     'work_time_minutes' => (int) ($ti['work_time_duration'] ?? $ti['duration'] ?? 0),
                     'break_minutes' => $remoteBreakMins > 0 ? $remoteBreakMins : (int) ($existingTt?->break_minutes ?? 60),
                     'break_rule_id' => $matchedBreakIds[0] ?? null,
@@ -309,24 +320,33 @@ class ScheduleController extends Controller
         }
 
         $rawShifts = $this->bioTime->fetchAllPages($token, '/att/api/attshifts/', ['page_size' => 200]);
+        $shiftPks = array_values(array_filter(array_map(fn ($s) => (int) ($s['id'] ?? 0), $rawShifts)));
+        $webShiftDetails = $this->bioTime->fetchWebShiftDailySchedules($shiftPks);
         foreach ($rawShifts as $sh) {
             $sName = trim((string) ($sh['alias'] ?? ''));
             if ($sName === '') {
                 continue;
             }
-            $existingShift = Shift::where('name', $sName)->first();
-            $keepWeekend = array_key_exists('work_weekend', $sh)
-                ? (bool) $sh['work_weekend']
-                : (is_array($existingShift?->weekly_schedule)
-                    ? (bool) (($existingShift->weekly_schedule['sat'] ?? null) || ($existingShift->weekly_schedule['sun'] ?? null))
+            $pk = (int) ($sh['id'] ?? 0) ?: null;
+            $existingShift = Shift::where('name', $sName)->where('is_demo', false)->first();
+            $webMeta = $pk ? ($webShiftDetails[$pk] ?? null) : null;
+            $weeklySchedule = $webMeta['weekly_schedule'] ?? $existingShift?->weekly_schedule;
+            $timetableNames = ! empty($webMeta['timetable'])
+                ? $webMeta['timetable']
+                : ((string) ($sh['shift_timetable'] ?? '') ?: ($existingShift?->timetable ?? ''));
+            $keepWeekend = is_array($weeklySchedule)
+                ? (bool) (($weeklySchedule['sat'] ?? null) || ($weeklySchedule['sun'] ?? null))
+                : (array_key_exists('work_weekend', $sh)
+                    ? (bool) $sh['work_weekend']
                     : (bool) ($existingShift?->work_weekend ?? true));
 
             Shift::updateOrCreate(
-                ['name' => $sName],
+                ['name' => $sName, 'is_demo' => false],
                 [
-                    'biotime_pk' => (int) ($sh['id'] ?? 0) ?: null,
+                    'biotime_pk' => $pk,
                     'needs_push' => false,
-                    'timetable' => (string) ($sh['shift_timetable'] ?? ''),
+                    'timetable' => $timetableNames,
+                    'weekly_schedule' => $weeklySchedule,
                     'unit' => (string) ($sh['cycle_unit'] ?? 'Semana'),
                     'cycle' => (int) ($sh['shift_cycle'] ?? 1),
                     'auto_shift' => ! empty($sh['auto_shift']) ? 'True' : 'False',

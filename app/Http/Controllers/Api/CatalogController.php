@@ -214,7 +214,7 @@ class CatalogController extends Controller
                 'events_count' => ['nullable', 'integer'],
                 'cmd_count' => ['nullable', 'integer'],
             ])),
-            'timetables' => Timetable::create($request->validate([
+            'timetables' => Timetable::create($this->normalizeTimetablePayload($request->validate([
                 'name' => ['required', 'string', 'max:150', 'unique:timetables,name'],
                 'type' => ['nullable', 'string', 'max:64'],
                 'is_24h' => ['nullable', 'boolean'],
@@ -246,7 +246,7 @@ class CatalogController extends Controller
                 'overtime_level1_hours' => ['nullable', 'numeric', 'min:0'],
                 'overtime_level2_hours' => ['nullable', 'numeric', 'min:0'],
                 'overtime_level3_hours' => ['nullable', 'numeric', 'min:0'],
-            ])),
+            ]))),
             'shifts' => Shift::create($request->validate([
                 'name' => ['required', 'string', 'max:150', 'unique:shifts,name'],
                 'timetable' => ['nullable', 'string'],
@@ -346,7 +346,7 @@ class CatalogController extends Controller
                 'events_count' => ['nullable', 'integer'],
                 'cmd_count' => ['nullable', 'integer'],
             ])),
-            'timetables' => tap(Timetable::findOrFail($id))->update($request->validate([
+            'timetables' => tap(Timetable::findOrFail($id))->update($this->normalizeTimetablePayload($request->validate([
                 'name' => ['required', 'string', 'max:150', 'unique:timetables,name,'.$id],
                 'type' => ['nullable', 'string', 'max:64'],
                 'is_24h' => ['nullable', 'boolean'],
@@ -378,7 +378,7 @@ class CatalogController extends Controller
                 'overtime_level1_hours' => ['nullable', 'numeric', 'min:0'],
                 'overtime_level2_hours' => ['nullable', 'numeric', 'min:0'],
                 'overtime_level3_hours' => ['nullable', 'numeric', 'min:0'],
-            ])),
+            ]))),
             'shifts' => tap(Shift::findOrFail($id))->update($request->validate([
                 'name' => ['required', 'string', 'max:150', 'unique:shifts,name,'.$id],
                 'timetable' => ['nullable', 'string'],
@@ -903,5 +903,20 @@ class CatalogController extends Controller
         }
 
         return $out;
+    }
+
+    private function normalizeTimetablePayload(array $data): array
+    {
+        $typeStr = strtolower(trim((string) ($data['type'] ?? 'normal')));
+        if (str_contains($typeStr, 'flex') || $typeStr === '1') {
+            $data['type'] = 'Flexible';
+            $data['check_in'] = '00:00:00';
+            $data['check_out'] = '23:59:59';
+            $data['cross_day'] = 0;
+        } else {
+            $data['type'] = 'Normal';
+        }
+
+        return $data;
     }
 }

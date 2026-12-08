@@ -370,31 +370,34 @@ class BioTimeSyncController extends Controller
                 if ($name === '') {
                     continue;
                 }
-                $outTime = (string) ($ti['out_time'] ?? '18:00:00');
-                if (! empty($ti['cross_day']) && ! str_contains($outTime, '+')) {
+                $rawMode = strtolower(trim((string) ($ti['use_mode'] ?? 'normal')));
+                $isFlex = str_contains($rawMode, 'flex') || $rawMode === '1';
+                $inTime = $isFlex ? '00:00:00' : (string) ($ti['in_time'] ?? '08:00:00');
+                $outTime = $isFlex ? '23:59:59' : (string) ($ti['out_time'] ?? '18:00:00');
+                if (! $isFlex && ! empty($ti['cross_day']) && ! str_contains($outTime, '+')) {
                     $outTime .= '+1';
                 }
                 $workType = ((int) ($ti['work_type'] ?? 0)) === 1 ? 'Día de Descanso' : 'Trabajo Normal';
-                $existingTt = Timetable::where('name', $name)->first();
+                $existingTt = Timetable::where('name', $name)->where('is_demo', false)->first();
                 $remoteBreakMins = (int) ($ti['break_time_duration'] ?? 0);
                 $remoteBreakPks = is_array($ti['break_time'] ?? null) ? $ti['break_time'] : [];
                 $matchedBreakIds = ! empty($remoteBreakPks)
-                    ? BreakRule::whereIn('biotime_pk', $remoteBreakPks)->pluck('id')->map(fn ($v) => (int) $v)->values()->all()
+                    ? BreakRule::where('is_demo', false)->whereIn('biotime_pk', $remoteBreakPks)->pluck('id')->map(fn ($v) => (int) $v)->values()->all()
                     : ($existingTt?->break_rule_ids ?: ($existingTt?->break_rule_id ? [$existingTt->break_rule_id] : []));
                 if (empty($matchedBreakIds) && $remoteBreakMins > 0) {
-                    $autoBr = BreakRule::where('duration_minutes', $remoteBreakMins)->value('id');
+                    $autoBr = BreakRule::where('is_demo', false)->where('duration_minutes', $remoteBreakMins)->value('id');
                     if ($autoBr) {
                         $matchedBreakIds = [(int) $autoBr];
                     }
                 }
-                $this->upsertRecord(Timetable::class, ['name' => $name], [
+                $this->upsertRecord(Timetable::class, ['name' => $name, 'is_demo' => false], [
                     'biotime_pk' => (int) ($ti['id'] ?? 0) ?: null,
                     'needs_push' => false,
-                    'type' => (string) ($ti['use_mode'] ?? 'Normal'),
+                    'type' => $isFlex ? 'Flexible' : 'Normal',
                     'is_24h' => ! empty($ti['is_24h']),
-                    'check_in' => (string) ($ti['in_time'] ?? '08:00:00'),
+                    'check_in' => $inTime,
                     'check_out' => $outTime,
-                    'cross_day' => (int) ($ti['cross_day'] ?? 0),
+                    'cross_day' => $isFlex ? 0 : (int) ($ti['cross_day'] ?? 0),
                     'in_ahead_margin' => (int) ($ti['in_ahead_margin'] ?? 0),
                     'in_above_margin' => (int) ($ti['in_above_margin'] ?? 120),
                     'out_ahead_margin' => (int) ($ti['out_ahead_margin'] ?? 0),
