@@ -254,7 +254,7 @@ class ScheduleController extends Controller
         $rawBreaks = $this->bioTime->fetchAllPages($token, '/att/api/breaktimes/', ['page_size' => 200]);
         foreach ($rawBreaks as $b) {
             $bName = trim((string) ($b['alias'] ?? ''));
-            if ($bName === '') {
+            if ($bName === '' || BreakRule::where('name', $bName)->where('is_demo', true)->exists()) {
                 continue;
             }
             $dur = (int) ($b['duration'] ?? 60);
@@ -277,7 +277,7 @@ class ScheduleController extends Controller
         $rawTimetables = $this->bioTime->fetchAllPages($token, '/att/api/timeintervals/', ['page_size' => 200]);
         foreach ($rawTimetables as $ti) {
             $tName = trim((string) ($ti['alias'] ?? ''));
-            if ($tName === '') {
+            if ($tName === '' || Timetable::where('name', $tName)->where('is_demo', true)->exists()) {
                 continue;
             }
             $rawMode = strtolower(trim((string) ($ti['use_mode'] ?? 'normal')));
@@ -324,7 +324,7 @@ class ScheduleController extends Controller
         $webShiftDetails = $this->bioTime->fetchWebShiftDailySchedules($shiftPks);
         foreach ($rawShifts as $sh) {
             $sName = trim((string) ($sh['alias'] ?? ''));
-            if ($sName === '') {
+            if ($sName === '' || Shift::where('name', $sName)->where('is_demo', true)->exists()) {
                 continue;
             }
             $pk = (int) ($sh['id'] ?? 0) ?: null;

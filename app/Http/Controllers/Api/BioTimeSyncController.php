@@ -824,8 +824,22 @@ class BioTimeSyncController extends Controller
     {
         $existing = $modelClass::where($unique)->first();
         if (! $existing) {
+            // Evitar colisión de índice único si ya existe un registro con la misma clave en Modo Demo
+            $naturalKey = array_filter($unique, fn ($k) => $k !== 'is_demo', ARRAY_FILTER_USE_KEY);
+            if (! empty($naturalKey) && $modelClass::where($naturalKey)->exists()) {
+                $dup++;
+
+                return;
+            }
             $modelClass::create(array_merge($unique, $payload));
             $ins++;
+
+            return;
+        }
+
+        // Si el registro encontrado pertenece a Modo Demo, no sobreescribir con datos de BioTime Pro
+        if (! empty($existing->is_demo)) {
+            $dup++;
 
             return;
         }
