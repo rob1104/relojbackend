@@ -513,6 +513,8 @@ class BioTimeApiService
                 if ($res->successful()) {
                     if ($type === 'employees' && $record->biotime_pk) {
                         $this->pushWebPayrollNum((int) $record->biotime_pk, $record->payroll_num, $token);
+                    } elseif ($type === 'shifts' && $record->biotime_pk) {
+                        $this->pushWebShiftSchedule($record, (int) $record->biotime_pk);
                     }
                     $record->updateQuietly(['needs_push' => false]);
 
@@ -532,6 +534,8 @@ class BioTimeApiService
                 }
                 if ($type === 'employees' && $remoteId) {
                     $this->pushWebPayrollNum($remoteId, $record->payroll_num, $token);
+                } elseif ($type === 'shifts' && $remoteId) {
+                    $this->pushWebShiftSchedule($record, $remoteId);
                 }
                 $record->updateQuietly([
                     'biotime_pk' => $remoteId ?: $record->biotime_pk,
@@ -741,6 +745,173 @@ class BioTimeApiService
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Actualiza la programación diaria (Dom-Sáb) de un turno vía formulario web de BioTime Pro.
+     */
+    public function pushWebShiftSchedule(Shift $shift, int $biotimePk): bool
+    {
+        try {
+            $client = $this->createAuthenticatedWebClient();
+            if (! $client) {
+                return false;
+            }
+            $baseUrl = $this->getBaseUrl();
+            $url = "{$baseUrl}/att/attshift/{$biotimePk}/change/";
+            $res = $client->get($url);
+            if ($res->getStatusCode() !== 200) {
+                return false;
+            }
+            $html = (string) $res->getBody();
+
+            libxml_use_internal_errors(true);
+            $dom = new \DOMDocument();
+            $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
+            libxml_clear_errors();
+
+            $formParams = [];
+            foreach ($dom->getElementsByTagName('input') as $input) {
+                $name = $input->getAttribute('name');
+                if (! $name) {
+                    continue;
+                }
+                $type = strtolower($input->getAttribute('type') ?: 'text');
+                if (in_array($type, ['submit', 'button', 'reset', 'file'], true)) {
+                    continue;
+                }
+                if (in_array($type, ['checkbox', 'radio'], true) && ! $input->hasAttribute('checked')) {
+                    continue;
+                }
+                $formParams[$name] = $input->getAttribute('value');
+            }
+            foreach ($dom->getElementsByTagName('select') as $select) {
+                $name = $select->getAttribute('name');
+                if (! $name) {
+                    continue;
+                }
+                $selectedVal = '';
+                foreach ($select->getElementsByTagName('option') as $opt) {
+                    if ($opt->hasAttribute('selected')) {
+                        $selectedVal = $opt->getAttribute('value');
+                        break;
+                    }
+                }
+                $formParams[$name] = $selectedVal;
+            }
+
+            $dayMap = ['sun' => '0', 'mon' => '1', 'tue' => '2', 'wed' => '3', 'thu' => '4', 'fri' => '5', 'sat' => '6'];
+            $weekly = is_array($shift->weekly_schedule) ? $shift->weekly_schedule : [];
+            $ttIds = array_values(array_unique(array_filter(array_map('intval', array_values($weekly)))));
+            $timetables = Timetable::whereIn('id', $ttIds)->get()->keyBy('id');
+
+            $dailyShift = [];
+            $displayRow = ['0' => '', '1' => '', '2' => '', '3' => '', '4' => '', '5' => '', '6' => '', 'cycle' => 1];
+            foreach ($dayMap as $dayKey => $idx) {
+                $localId = isset($weekly[$dayKey]) ? (int) $weekly[$dayKey] : 0;
+                $tt = $localId ? $timetables->get($localId) : null;
+                if ($tt && $tt->biotime_pk) {
+                    $dailyShift[$idx] = (string) $tt->biotime_pk;
+                    $displayRow[$idx] = (string) $tt->name;
+                }
+            }
+
+            $unitStr = strtolower((string) ($shift->unit ?? 'semana'));
+            $unitInt = match (true) {
+                str_contains($unitStr, 'mes') => '2',
+                str_contains($unitStr, 'dia') || str_contains($unitStr, 'día') => '0',
+                default => '1',
+            };
+
+            $formParams['alias'] = (string) $shift->name;
+            $formParams['cycle_unit'] = $unitInt;
+            $formParams['shift_cycle'] = (string) ((int) ($shift->cycle ?: 1));
+            $formParams['daily_shift'] = empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE);
+            $formParams['daily_shift_display'] = json_encode([$displayRow], JSON_UNESCAPED_UNICODE);
+
+            if (strtolower((string) $shift->auto_shift) === 'true') {
+                $formParams['auto_shift'] = 'on';
+            } else {
+                unset($formParams['auto_shift']);
+            }
+
+            $post = $client->post($url, [
+                'form_params' => $formParams,
+                'headers' => [
+                    'Referer' => $url,
+                    'X-Requested-With' => 'XMLHttpRequest',
+                ],
+            ]);
+
+            $json = json_decode((string) $post->getBody(), true);
+
+            return $post->getStatusCode() === 200 && is_array($json) && (int) ($json['code'] ?? -1) === 0;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Obtiene la programación semanal (Dom-Sáb) de cada turno desde el portal web de BioTime Pro.
+     */
+    public function fetchWebShiftDailySchedules(array $shiftPks): array
+    {
+        $result = [];
+        if (empty($shiftPks)) {
+            return $result;
+        }
+
+        try {
+            $client = $this->createAuthenticatedWebClient();
+            if (! $client) {
+                return $result;
+            }
+            $baseUrl = $this->getBaseUrl();
+            $ttByPk = Timetable::where('is_demo', false)->whereNotNull('biotime_pk')->get()->keyBy('biotime_pk');
+            $idxToDay = ['0' => 'sun', '1' => 'mon', '2' => 'tue', '3' => 'wed', '4' => 'thu', '5' => 'fri', '6' => 'sat'];
+
+            foreach ($shiftPks as $pk) {
+                $pk = (int) $pk;
+                if ($pk <= 0) {
+                    continue;
+                }
+                $res = $client->get("{$baseUrl}/att/attshift/{$pk}/change/");
+                if ($res->getStatusCode() !== 200) {
+                    continue;
+                }
+                $html = (string) $res->getBody();
+                if (! preg_match('/name=["\']daily_shift["\'][^>]*value=["\']([^"\']*)["\']|value=["\']([^"\']*)["\'][^>]*name=["\']daily_shift["\']/i', $html, $m)) {
+                    continue;
+                }
+                $rawJson = html_entity_decode($m[1] !== '' ? $m[1] : ($m[2] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $decoded = json_decode($rawJson, true);
+                if (! is_array($decoded)) {
+                    continue;
+                }
+
+                $weekly = ['sun' => null, 'mon' => null, 'tue' => null, 'wed' => null, 'thu' => null, 'fri' => null, 'sat' => null];
+                $orderedNames = [];
+                foreach ($idxToDay as $idx => $dayKey) {
+                    $ttPk = isset($decoded[$idx]) ? (int) $decoded[$idx] : 0;
+                    $tt = $ttPk ? $ttByPk->get($ttPk) : null;
+                    if ($tt) {
+                        $weekly[$dayKey] = $tt->id;
+                        if (! in_array($tt->name, $orderedNames, true)) {
+                            $orderedNames[] = $tt->name;
+                        }
+                    }
+                }
+
+                $result[$pk] = [
+                    'weekly_schedule' => $weekly,
+                    'timetable' => implode(',', $orderedNames),
+                ];
+            }
+        } catch (\Throwable) {
+            return $result;
+        }
+
+        return $result;
     }
 
     /**

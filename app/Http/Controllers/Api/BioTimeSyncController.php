@@ -418,22 +418,32 @@ class BioTimeSyncController extends Controller
 
             // 7. Turnos
             $ins = $upd = $dup = 0;
+            $shiftPks = array_values(array_filter(array_map(fn ($s) => (int) ($s['id'] ?? 0), $rawShifts)));
+            $webShiftDetails = $this->bioTime->fetchWebShiftDailySchedules($shiftPks);
             foreach ($rawShifts as $sh) {
                 $name = trim((string) ($sh['alias'] ?? ''));
                 if ($name === '') {
                     continue;
                 }
-                $existingShift = Shift::where('name', $name)->first();
-                $keepWeekend = array_key_exists('work_weekend', $sh)
-                    ? (bool) $sh['work_weekend']
-                    : (is_array($existingShift?->weekly_schedule)
-                        ? (bool) (($existingShift->weekly_schedule['sat'] ?? null) || ($existingShift->weekly_schedule['sun'] ?? null))
+                $pk = (int) ($sh['id'] ?? 0) ?: null;
+                $existingShift = Shift::where('name', $name)->where('is_demo', false)->first();
+                $webMeta = $pk ? ($webShiftDetails[$pk] ?? null) : null;
+                $weeklySchedule = $webMeta['weekly_schedule'] ?? $existingShift?->weekly_schedule;
+                $timetableNames = ! empty($webMeta['timetable'])
+                    ? $webMeta['timetable']
+                    : ((string) ($sh['shift_timetable'] ?? '') ?: ($existingShift?->timetable ?? ''));
+
+                $keepWeekend = is_array($weeklySchedule)
+                    ? (bool) (($weeklySchedule['sat'] ?? null) || ($weeklySchedule['sun'] ?? null))
+                    : (array_key_exists('work_weekend', $sh)
+                        ? (bool) $sh['work_weekend']
                         : (bool) ($existingShift?->work_weekend ?? true));
 
-                $this->upsertRecord(Shift::class, ['name' => $name], [
-                    'biotime_pk' => (int) ($sh['id'] ?? 0) ?: null,
+                $this->upsertRecord(Shift::class, ['name' => $name, 'is_demo' => false], [
+                    'biotime_pk' => $pk,
                     'needs_push' => false,
-                    'timetable' => (string) ($sh['shift_timetable'] ?? ''),
+                    'timetable' => $timetableNames,
+                    'weekly_schedule' => $weeklySchedule,
                     'unit' => (string) ($sh['cycle_unit'] ?? 'Semana'),
                     'cycle' => (int) ($sh['shift_cycle'] ?? 1),
                     'auto_shift' => ! empty($sh['auto_shift']) ? 'True' : 'False',
