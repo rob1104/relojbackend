@@ -803,6 +803,7 @@ class ScheduleController extends Controller
         return response()->json([
             'message' => $msg,
             'synced_to_biotime' => ! empty($pushRes['synced']),
+            'sync_error' => ! empty($pushRes['synced']) ? null : ($pushRes['error'] ?? null),
             'shift' => $shift->fresh(),
         ], 201);
     }
@@ -844,6 +845,7 @@ class ScheduleController extends Controller
         return response()->json([
             'message' => $msg,
             'synced_to_biotime' => ! empty($pushRes['synced']),
+            'sync_error' => ! empty($pushRes['synced']) ? null : ($pushRes['error'] ?? null),
             'shift' => $shift->fresh(),
         ]);
     }

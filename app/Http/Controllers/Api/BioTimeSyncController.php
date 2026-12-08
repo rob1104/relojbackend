@@ -830,7 +830,7 @@ class BioTimeSyncController extends Controller
     {
         $remoteMap = [];
         foreach ($remoteItems as $item) {
-            $k = trim((string) ($item[$remoteKey] ?? ''));
+            $k = mb_strtolower(trim((string) ($item[$remoteKey] ?? '')));
             if ($k !== '' && ! empty($item['id'])) {
                 $remoteMap[$k] = (int) $item['id'];
             }
@@ -851,7 +851,7 @@ class BioTimeSyncController extends Controller
         }
         $unlinked = $query->get();
         foreach ($unlinked as $rec) {
-            $val = trim((string) ($rec->{$localKey} ?? ''));
+            $val = mb_strtolower(trim((string) ($rec->{$localKey} ?? '')));
             if ($val !== '' && isset($remoteMap[$val])) {
                 $rec->updateQuietly(['biotime_pk' => $remoteMap[$val]]);
             }

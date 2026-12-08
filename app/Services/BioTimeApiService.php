@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Http;
 
 class BioTimeApiService
 {
+    private ?\GuzzleHttp\Client $cachedWebClient = null;
+
     public function getBaseUrl(): string
     {
         return rtrim((string) config('services.biotime.url', 'http://relojesingenieria.myftp.biz:8088'), '/');
@@ -485,9 +487,23 @@ class BioTimeApiService
             return null;
         }
 
+        $needle = mb_strtolower(trim($localVal));
         foreach (($res->json('data') ?? []) as $item) {
-            if (trim((string) ($item[$remoteField] ?? '')) === trim($localVal) && ! empty($item['id'])) {
+            if (mb_strtolower(trim((string) ($item[$remoteField] ?? ''))) === $needle && ! empty($item['id'])) {
                 return (int) $item['id'];
+            }
+        }
+
+        // Fallback: buscar en el listado completo si el filtro exacto de API es sensible a mayúsculas
+        $allRes = Http::timeout(10)
+            ->withHeaders(['Authorization' => "Token {$token}", 'Accept' => 'application/json'])
+            ->get("{$baseUrl}{$endpoint}", ['page_size' => 200]);
+
+        if ($allRes->successful()) {
+            foreach (($allRes->json('data') ?? []) as $item) {
+                if (mb_strtolower(trim((string) ($item[$remoteField] ?? ''))) === $needle && ! empty($item['id'])) {
+                    return (int) $item['id'];
+                }
             }
         }
 
@@ -610,6 +626,10 @@ class BioTimeApiService
 
     private function createAuthenticatedWebClient(): ?\GuzzleHttp\Client
     {
+        if ($this->cachedWebClient !== null) {
+            return $this->cachedWebClient;
+        }
+
         try {
             $baseUrl = $this->getBaseUrl();
             $primaryUser = (string) config('services.biotime.username', 'Ingenieria');
@@ -619,7 +639,7 @@ class BioTimeApiService
                 $jar = new \GuzzleHttp\Cookie\CookieJar();
                 $client = new \GuzzleHttp\Client([
                     'cookies' => $jar,
-                    'timeout' => 12,
+                    'timeout' => 15,
                     'allow_redirects' => true,
                     'http_errors' => false,
                 ]);
@@ -627,12 +647,16 @@ class BioTimeApiService
                 if ($loginPage->getStatusCode() !== 200) {
                     continue;
                 }
-                preg_match('/name=["\']csrfmiddlewaretoken["\']\s+value=["\']([^"\']+)/', (string) $loginPage->getBody(), $m);
-                $post = $client->post("{$baseUrl}/login/", [
+                $loginHtml = (string) $loginPage->getBody();
+                $csrf = '';
+                if (preg_match('/name=["\']csrfmiddlewaretoken["\'][^>]*value=["\']([^"\']+)["\']|value=["\']([^"\']+)["\'][^>]*name=["\']csrfmiddlewaretoken["\']/i', $loginHtml, $m)) {
+                    $csrf = $m[1] !== '' ? $m[1] : ($m[2] ?? '');
+                }
+                $client->post("{$baseUrl}/login/", [
                     'form_params' => [
                         'username' => $user,
                         'password' => $password,
-                        'csrfmiddlewaretoken' => $m[1] ?? '',
+                        'csrfmiddlewaretoken' => $csrf,
                     ],
                     'headers' => ['Referer' => "{$baseUrl}/login/"],
                 ]);
@@ -640,6 +664,8 @@ class BioTimeApiService
                 if ($test->getStatusCode() === 200) {
                     $json = json_decode((string) $test->getBody(), true);
                     if (is_array($json) && array_key_exists('data', $json)) {
+                        $this->cachedWebClient = $client;
+
                         return $client;
                     }
                 }
@@ -796,55 +822,37 @@ class BioTimeApiService
 
     /**
      * Actualiza la programación diaria (Dom-Sáb) de un turno vía formulario web de BioTime Pro.
+     * No depende de ext-dom (DOMDocument) para máxima compatibilidad en servidores Linux/Windows.
      */
     public function pushWebShiftSchedule(Shift $shift, int $biotimePk, ?string $token = null): bool
     {
         try {
             $client = $this->createAuthenticatedWebClient();
             if (! $client) {
+                \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule: web login failed', [
+                    'shift_id' => $shift->id,
+                    'biotime_pk' => $biotimePk,
+                ]);
+
                 return false;
             }
             $baseUrl = $this->getBaseUrl();
             $url = "{$baseUrl}/att/attshift/{$biotimePk}/change/";
             $res = $client->get($url);
             if ($res->getStatusCode() !== 200) {
+                \Illuminate\Support\Facades\Log::warning('BioTime pushWebShiftSchedule: GET change page failed', [
+                    'shift_id' => $shift->id,
+                    'biotime_pk' => $biotimePk,
+                    'status' => $res->getStatusCode(),
+                ]);
+
                 return false;
             }
             $html = (string) $res->getBody();
 
-            libxml_use_internal_errors(true);
-            $dom = new \DOMDocument();
-            $dom->loadHTML('<?xml encoding="utf-8" ?>' . $html);
-            libxml_clear_errors();
-
-            $formParams = [];
-            foreach ($dom->getElementsByTagName('input') as $input) {
-                $name = $input->getAttribute('name');
-                if (! $name) {
-                    continue;
-                }
-                $type = strtolower($input->getAttribute('type') ?: 'text');
-                if (in_array($type, ['submit', 'button', 'reset', 'file'], true)) {
-                    continue;
-                }
-                if (in_array($type, ['checkbox', 'radio'], true) && ! $input->hasAttribute('checked')) {
-                    continue;
-                }
-                $formParams[$name] = $input->getAttribute('value');
-            }
-            foreach ($dom->getElementsByTagName('select') as $select) {
-                $name = $select->getAttribute('name');
-                if (! $name) {
-                    continue;
-                }
-                $selectedVal = '';
-                foreach ($select->getElementsByTagName('option') as $opt) {
-                    if ($opt->hasAttribute('selected')) {
-                        $selectedVal = $opt->getAttribute('value');
-                        break;
-                    }
-                }
-                $formParams[$name] = $selectedVal;
+            $csrf = '';
+            if (preg_match('/name=["\']csrfmiddlewaretoken["\'][^>]*value=["\']([^"\']+)["\']|value=["\']([^"\']+)["\'][^>]*name=["\']csrfmiddlewaretoken["\']/i', $html, $m)) {
+                $csrf = $m[1] !== '' ? $m[1] : ($m[2] ?? '');
             }
 
             $dayMap = ['sun' => 0, 'mon' => 1, 'tue' => 2, 'wed' => 3, 'thu' => 4, 'fri' => 5, 'sat' => 6];
@@ -894,17 +902,21 @@ class BioTimeApiService
                 $displayRows[] = $displayRow;
             }
 
-            $formParams['alias'] = (string) $shift->name;
-            $formParams['company'] = ($formParams['company'] ?? '') !== '' ? $formParams['company'] : '1';
-            $formParams['cycle_unit'] = $unitInt;
-            $formParams['shift_cycle'] = (string) $cycleCount;
-            $formParams['daily_shift'] = empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE);
-            $formParams['daily_shift_display'] = json_encode($displayRows, JSON_UNESCAPED_UNICODE);
+            $formParams = [
+                'pk' => (string) $biotimePk,
+                'days' => '',
+                'csrfmiddlewaretoken' => $csrf,
+                'alias' => (string) $shift->name,
+                'company' => '1',
+                'cycle_unit' => $unitInt,
+                'shift_cycle' => (string) $cycleCount,
+                'frame-timetabel-search' => '',
+                'daily_shift' => empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE),
+                'daily_shift_display' => json_encode($displayRows, JSON_UNESCAPED_UNICODE),
+            ];
 
             if (strtolower((string) $shift->auto_shift) === 'true') {
                 $formParams['auto_shift'] = 'on';
-            } else {
-                unset($formParams['auto_shift']);
             }
 
             $post = $client->post($url, [
