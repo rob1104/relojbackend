@@ -144,46 +144,58 @@ class BioTimeApiService
         if ($type === 'departments') {
             $parentPk = null;
             if (! empty($record->parent_department)) {
-                $parentPk = Department::where('name', $record->parent_department)
-                    ->orWhere('code', $record->parent_department)
+                $parentPk = Department::where('is_demo', false)
+                    ->where(fn ($q) => $q->where('name', $record->parent_department)->orWhere('code', $record->parent_department))
                     ->value('biotime_pk');
             }
 
-            return [
+            $payload = [
                 'dept_code' => (string) $record->code,
                 'dept_name' => (string) $record->name,
-                'parent_dept' => $parentPk ? (int) $parentPk : null,
             ];
+            if ($parentPk) {
+                $payload['parent_dept'] = (int) $parentPk;
+            }
+
+            return $payload;
         }
 
         if ($type === 'areas') {
             $parentPk = null;
             if (! empty($record->parent_area)) {
-                $parentPk = Area::where('name', $record->parent_area)
-                    ->orWhere('code', $record->parent_area)
+                $parentPk = Area::where('is_demo', false)
+                    ->where(fn ($q) => $q->where('name', $record->parent_area)->orWhere('code', $record->parent_area))
                     ->value('biotime_pk');
             }
 
-            return [
+            $payload = [
                 'area_code' => (string) $record->code,
                 'area_name' => (string) $record->name,
-                'parent_area' => $parentPk ? (int) $parentPk : null,
             ];
+            if ($parentPk) {
+                $payload['parent_area'] = (int) $parentPk;
+            }
+
+            return $payload;
         }
 
         if ($type === 'positions') {
             $parentPk = null;
             if (! empty($record->parent_position)) {
-                $parentPk = Position::where('name', $record->parent_position)
-                    ->orWhere('code', $record->parent_position)
+                $parentPk = Position::where('is_demo', false)
+                    ->where(fn ($q) => $q->where('name', $record->parent_position)->orWhere('code', $record->parent_position))
                     ->value('biotime_pk');
             }
 
-            return [
+            $payload = [
                 'position_code' => (string) $record->code,
                 'position_name' => (string) $record->name,
-                'parent_position' => $parentPk ? (int) $parentPk : null,
             ];
+            if ($parentPk) {
+                $payload['parent_position'] = (int) $parentPk;
+            }
+
+            return $payload;
         }
 
         if ($type === 'devices') {
@@ -250,12 +262,18 @@ class BioTimeApiService
 
             $breakPks = ($record->break_mode === 'none' || empty($breakIds))
                 ? []
-                : BreakRule::whereIn('id', $breakIds)
+                : BreakRule::where('is_demo', false)
+                    ->whereIn('id', $breakIds)
                     ->whereNotNull('biotime_pk')
                     ->pluck('biotime_pk')
                     ->map(fn ($v) => (int) $v)
                     ->values()
                     ->all();
+
+            $workDay = (float) ($record->work_day ?? 1.0);
+            if ($workDay <= 0) {
+                $workDay = 1.0;
+            }
 
             return [
                 'alias' => (string) $record->name,
@@ -268,7 +286,7 @@ class BioTimeApiService
                 'out_above_margin' => (int) ($record->out_above_margin ?? 120),
                 'duration' => $spanDuration,
                 'work_time_duration' => $workMins,
-                'work_day' => (float) ($record->work_day ?: 1.0),
+                'work_day' => $workDay,
                 'work_type' => str_contains(strtolower((string) $record->work_type), 'descanso') ? 1 : 0,
                 'in_required' => strtolower((string) ($record->in_required ?? 'si')) === 'no' ? 0 : 1,
                 'out_required' => strtolower((string) ($record->out_required ?? 'si')) === 'no' ? 0 : 1,
@@ -450,7 +468,7 @@ class BioTimeApiService
             'areas' => ['area_code', (string) $record->code, 'area_code'],
             'positions' => ['position_code', (string) $record->code, 'position_code'],
             'devices' => ['sn', (string) $record->serial_number, 'sn'],
-            'break_rules', 'timetables', 'shifts' => ['alias', (string) $record->name, 'alias'],
+            'break_rules', 'timetables', 'shifts', 'holidays' => ['alias', (string) $record->name, 'alias'],
             'employees' => ['emp_code', (string) $record->biotime_id, 'emp_code'],
             default => [null, '', ''],
         };

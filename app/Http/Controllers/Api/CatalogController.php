@@ -276,12 +276,20 @@ class CatalogController extends Controller
         }
 
         $pushRes = $this->bioTime->pushSingleRecord($type, $record);
+        if (empty($pushRes['synced'])) {
+            \Illuminate\Support\Facades\Log::warning('BioTime catalog store push failed', [
+                'type' => $type,
+                'id' => $record->id,
+                'error' => $pushRes['error'] ?? null,
+            ]);
+        }
 
         return response()->json([
             'message' => ! empty($pushRes['synced'])
                 ? 'Registro creado y sincronizado en directo con BioTime Pro.'
                 : 'Registro guardado localmente (pendiente de enviar a BioTime Pro).',
             'synced_to_biotime' => ! empty($pushRes['synced']),
+            'sync_error' => ! empty($pushRes['synced']) ? null : ($pushRes['error'] ?? null),
             'record' => $record->fresh(),
         ], 201);
     }
@@ -412,12 +420,20 @@ class CatalogController extends Controller
         }
 
         $pushRes = $this->bioTime->pushSingleRecord($type, $record);
+        if (empty($pushRes['synced'])) {
+            \Illuminate\Support\Facades\Log::warning('BioTime catalog update push failed', [
+                'type' => $type,
+                'id' => $record->id,
+                'error' => $pushRes['error'] ?? null,
+            ]);
+        }
 
         return response()->json([
             'message' => ! empty($pushRes['synced'])
                 ? 'Registro actualizado y sincronizado en directo con BioTime Pro.'
                 : 'Registro actualizado localmente (se enviará a BioTime Pro en la próxima sincronización).',
             'synced_to_biotime' => ! empty($pushRes['synced']),
+            'sync_error' => ! empty($pushRes['synced']) ? null : ($pushRes['error'] ?? null),
             'record' => $record->fresh(),
         ]);
     }

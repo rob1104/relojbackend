@@ -98,8 +98,10 @@ class BioTimeSyncController extends Controller
         $token = $this->bioTime->authenticate();
         $baseUrl = $this->bioTime->getBaseUrl();
 
-        // 0. Procesar bajas pendientes encoladas en deleted_catalog_items
-        $pendingDeletes = DB::table('deleted_catalog_items')->get();
+        // 0. Procesar bajas pendientes encoladas en deleted_catalog_items (excluyendo employee_schedules)
+        $pendingDeletes = DB::table('deleted_catalog_items')
+            ->where('catalog_type', '!=', 'employee_schedules')
+            ->get();
         foreach ($pendingDeletes as $del) {
             if ($del->biotime_pk) {
                 try {
@@ -135,9 +137,12 @@ class BioTimeSyncController extends Controller
         $this->linkRemotePks(Holiday::class, 'name', $rawHolidays, 'alias');
         $this->linkRemotePks(Employee::class, 'biotime_id', $rawEmployees, 'emp_code');
 
-        // 2. FASE IDA (PUSH): Enviar registros locales nuevos (biotime_pk IS NULL) o editados (needs_push = true)
+        $demoCompanyIds = ActiveCompany::demoCompanyIds();
+
+        // 2. FASE IDA (PUSH): Enviar registros reales (no demo) nuevos (biotime_pk IS NULL) o editados (needs_push = true)
         $pushedTotal = 0;
         $pushedByType = [];
+        $pushErrors = [];
         $catalogMap = [
             'departments' => Department::class,
             'areas' => Area::class,
@@ -152,15 +157,34 @@ class BioTimeSyncController extends Controller
 
         foreach ($catalogMap as $type => $modelClass) {
             $pushedByType[$type] = 0;
-            $toPush = $modelClass::where('needs_push', true)
-                ->orWhereNull('biotime_pk')
-                ->get();
+            $query = $modelClass::query()
+                ->where(fn ($q) => $q->where('needs_push', true)->orWhereNull('biotime_pk'));
+
+            if ($modelClass === Employee::class) {
+                if (! empty($demoCompanyIds)) {
+                    $query->where(fn ($q) => $q->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds));
+                }
+            } else {
+                $query->where('is_demo', false);
+            }
+
+            $toPush = $query->get();
 
             foreach ($toPush as $localRecord) {
                 $pushRes = $this->bioTime->pushSingleRecord($type, $localRecord, $token);
                 if (! empty($pushRes['synced'])) {
                     $pushedTotal++;
                     $pushedByType[$type]++;
+                } else {
+                    $label = $localRecord->name ?? $localRecord->code ?? $localRecord->biotime_id ?? $localRecord->id;
+                    $errMsg = substr((string) ($pushRes['error'] ?? 'Error al sincronizar'), 0, 200);
+                    $pushErrors[] = "{$type}: {$label} ({$errMsg})";
+                    \Illuminate\Support\Facades\Log::warning('BioTime catalog push failed', [
+                        'type' => $type,
+                        'id' => $localRecord->id,
+                        'label' => $label,
+                        'error' => $errMsg,
+                    ]);
                 }
             }
         }
@@ -243,7 +267,7 @@ class BioTimeSyncController extends Controller
                 $parent = is_array($d['parent_dept'] ?? null)
                     ? ($d['parent_dept']['dept_name'] ?? null)
                     : ($d['parent_dept_name'] ?? null);
-                $this->upsertRecord(Department::class, ['code' => $code], [
+                $this->upsertRecord(Department::class, ['code' => $code, 'is_demo' => false], [
                     'biotime_pk' => (int) ($d['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'name' => $name,
@@ -267,7 +291,7 @@ class BioTimeSyncController extends Controller
                 $parent = is_array($a['parent_area'] ?? null)
                     ? ($a['parent_area']['area_name'] ?? null)
                     : ($a['parent_area_name'] ?? null);
-                $this->upsertRecord(Area::class, ['code' => $code], [
+                $this->upsertRecord(Area::class, ['code' => $code, 'is_demo' => false], [
                     'biotime_pk' => (int) ($a['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'name' => $name,
@@ -289,7 +313,7 @@ class BioTimeSyncController extends Controller
                 if ($code === '' || $name === '') {
                     continue;
                 }
-                $this->upsertRecord(Position::class, ['code' => $code], [
+                $this->upsertRecord(Position::class, ['code' => $code, 'is_demo' => false], [
                     'biotime_pk' => (int) ($p['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'name' => $name,
@@ -311,7 +335,7 @@ class BioTimeSyncController extends Controller
                     continue;
                 }
                 $areaName = $t['area_name'] ?? ($t['area']['area_name'] ?? null);
-                $this->upsertRecord(Device::class, ['serial_number' => $sn], [
+                $this->upsertRecord(Device::class, ['serial_number' => $sn, 'is_demo' => false], [
                     'biotime_pk' => (int) ($t['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'name' => $name,
@@ -346,7 +370,7 @@ class BioTimeSyncController extends Controller
                     continue;
                 }
                 $dur = (int) ($b['duration'] ?? 60);
-                $this->upsertRecord(BreakRule::class, ['name' => $name], [
+                $this->upsertRecord(BreakRule::class, ['name' => $name, 'is_demo' => false], [
                     'biotime_pk' => (int) ($b['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'start_time' => (string) ($b['period_start'] ?? '00:00:00'),
@@ -469,7 +493,7 @@ class BioTimeSyncController extends Controller
                 $deptName = is_array($hol['department'] ?? null)
                     ? ($hol['department']['dept_name'] ?? null)
                     : null;
-                $this->upsertRecord(Holiday::class, ['name' => $name, 'start_date' => $startDate], [
+                $this->upsertRecord(Holiday::class, ['name' => $name, 'start_date' => $startDate, 'is_demo' => false], [
                     'biotime_pk' => (int) ($hol['id'] ?? 0) ?: null,
                     'needs_push' => false,
                     'duration_days' => max(1, (int) ($hol['duration_day'] ?? 1)),
@@ -553,9 +577,14 @@ class BioTimeSyncController extends Controller
             $totalDuplicates += $dup;
         });
 
+        $errSuffix = count($pushErrors) > 0
+            ? ' ('.count($pushErrors).' pendiente(s) por revisar).'
+            : '.';
+
         return response()->json([
-            'message' => "Sincronización Ida y Vuelta completada: {$pushedTotal} enviados a BioTime Pro, {$totalInserted} recibidos nuevos, {$totalUpdated} actualizados y {$totalDuplicates} sin cambios.",
+            'message' => "Sincronización Ida y Vuelta completada: {$pushedTotal} enviados a BioTime Pro, {$totalInserted} recibidos nuevos, {$totalUpdated} actualizados y {$totalDuplicates} sin cambios{$errSuffix}",
             'results' => $results,
+            'push_errors' => $pushErrors,
             'totals' => [
                 'pushed' => $pushedTotal,
                 'inserted' => $totalInserted,
@@ -811,7 +840,16 @@ class BioTimeSyncController extends Controller
             return;
         }
 
-        $unlinked = $modelClass::whereNull('biotime_pk')->get();
+        $query = $modelClass::whereNull('biotime_pk');
+        if ($modelClass === Employee::class) {
+            $demoCompanyIds = ActiveCompany::demoCompanyIds();
+            if (! empty($demoCompanyIds)) {
+                $query->where(fn ($q) => $q->whereNull('company_id')->orWhereNotIn('company_id', $demoCompanyIds));
+            }
+        } else {
+            $query->where('is_demo', false);
+        }
+        $unlinked = $query->get();
         foreach ($unlinked as $rec) {
             $val = trim((string) ($rec->{$localKey} ?? ''));
             if ($val !== '' && isset($remoteMap[$val])) {
