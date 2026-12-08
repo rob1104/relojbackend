@@ -939,7 +939,7 @@ class BioTimeApiService
                 'cycle_unit' => $unitInt,
                 'shift_cycle' => (string) $cycleCount,
                 'frame-timetabel-search' => '',
-                'daily_shift' => empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE),
+                'daily_shift' => empty($dailyShift) ? '{}' : json_encode($dailyShift, JSON_UNESCAPED_UNICODE | JSON_FORCE_OBJECT),
                 'daily_shift_display' => json_encode($displayRows, JSON_UNESCAPED_UNICODE),
             ];
 
